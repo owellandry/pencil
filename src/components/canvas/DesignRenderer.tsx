@@ -9,6 +9,9 @@ interface DesignRendererProps {
 export function DesignRenderer({ node }: DesignRendererProps) {
   if (!node) return null
 
+  const iconMap =
+    LucideIcons as unknown as Record<string, React.ComponentType<{ className?: string }>>
+
   const { type, className, content, src, iconName, children } = node
 
   // Render text nodes
@@ -31,6 +34,8 @@ export function DesignRenderer({ node }: DesignRendererProps) {
   // Render images
   if (type === 'image') {
     if (src) {
+      // AI-generated image URLs are dynamic, so we intentionally render a plain img tag here.
+      // eslint-disable-next-line @next/next/no-img-element
       return <img src={src} alt="Generated UI" className={className} />
     }
     // Placeholder image block
@@ -44,8 +49,7 @@ export function DesignRenderer({ node }: DesignRendererProps) {
 
   // Render icons (Dynamic icon resolution from lucide-react)
   if (type === 'icon' && iconName) {
-    // @ts-ignore
-    const IconComponent = LucideIcons[iconName] as React.ElementType
+    const IconComponent = iconMap[iconName]
     if (IconComponent) {
       return <IconComponent className={className} />
     }

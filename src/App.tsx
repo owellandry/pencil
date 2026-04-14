@@ -1,3 +1,5 @@
+'use client'
+
 import { useState } from 'react'
 import { LeftToolbar } from './components/layout/LeftToolbar'
 import { LeftPanel } from './components/layout/LeftPanel'
@@ -25,7 +27,11 @@ export default function App() {
             showAIChat={isAIMode} 
             setShowAIChat={setIsAIMode} 
           />
-          <LeftPanel collapsed={isLeftPanelCollapsed} onToggleCollapsed={() => setIsLeftPanelCollapsed((v) => !v)} />
+          <LeftPanel
+            collapsed={isLeftPanelCollapsed}
+            onToggleCollapsed={() => setIsLeftPanelCollapsed((v) => !v)}
+            currentDesign={currentDesign}
+          />
         </>
       )}
 

@@ -1,3 +1,5 @@
+import tailwindcssAnimate from 'tailwindcss-animate'
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["class"],
@@ -18,8 +20,8 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ["Poppins", "Arial", "sans-serif"],
-        serif: ["Lora", "Georgia", "serif"],
+        sans: ["var(--font-sans)", "Arial", "sans-serif"],
+        serif: ["var(--font-serif)", "Georgia", "serif"],
       },
       colors: {
         brand: {
@@ -72,5 +74,5 @@ export default {
       },
     },
   },
-  plugins: [require("tailwindcss-animate")],
+  plugins: [tailwindcssAnimate],
 }
