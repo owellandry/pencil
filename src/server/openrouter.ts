@@ -3,6 +3,14 @@ import { jsonrepair } from 'jsonrepair';
 
 const BACKEND_URL = '/api/generate-design';
 const FRONTEND_TIMEOUT_MS = 130_000;
+const FRONTEND_FIRST_CHUNK_TIMEOUT_MS = Number(
+  process.env.FRONTEND_FIRST_CHUNK_TIMEOUT_MS || FRONTEND_TIMEOUT_MS
+);
+const PREVIEW_EMIT_INTERVAL_MS = 350;
+const PREVIEW_MIN_CONTENT_LENGTH = 180;
+const PLACEHOLDER_BASE_URL = 'https://placehold.co';
+const PLACEHOLDER_BG = '141413';
+const PLACEHOLDER_FG = 'faf9f5';
 const VALID_NODE_TYPES = new Set(['container', 'text', 'button', 'image', 'icon']);
 const NODE_TYPE_LABEL: Record<DesignNode['type'], string> = {
   container: 'Frame',
@@ -267,6 +275,86 @@ function maybeWrapImageNode(node: DesignNode, siblingIndex: number): DesignNode 
   };
 }
 
+function clampDimension(value: number): number {
+  const rounded = Math.round(value);
+  return Math.min(4000, Math.max(10, rounded));
+}
+
+function parsePlaceholdSize(src?: string): { width: number; height: number } | null {
+  if (!src || !/https?:\/\/(?:www\.)?placehold\.co\//i.test(src)) {
+    return null;
+  }
+
+  const match = src.match(/placehold\.co\/(\d{1,4})(?:x(\d{1,4}))?/i);
+  if (!match) {
+    return null;
+  }
+
+  const width = clampDimension(Number(match[1]));
+  const height = clampDimension(Number(match[2] || match[1]));
+  return { width, height };
+}
+
+function inferPlaceholderSize(node: DesignNode): { width: number; height: number } {
+  const name = `${node.name || ''} ${node.id || ''}`.toLowerCase();
+  const className = (node.className || '').toLowerCase();
+  const fromExisting = parsePlaceholdSize(node.src);
+
+  if (fromExisting) {
+    return fromExisting;
+  }
+
+  if (/\bavatar|thumb|thumbnail|icon|badge\b/.test(name)) {
+    return { width: 400, height: 400 };
+  }
+
+  if (/\blogo\b/.test(name)) {
+    return { width: 360, height: 160 };
+  }
+
+  if (/\bhero|banner|cover\b/.test(name) || /\baspect-video\b/.test(className)) {
+    return { width: 1600, height: 900 };
+  }
+
+  if (/\bportrait\b/.test(name)) {
+    return { width: 800, height: 1000 };
+  }
+
+  if (/\bcard|gallery|feature|product|blog|content\b/.test(name)) {
+    return { width: 800, height: 600 };
+  }
+
+  if (/\baspect-square\b/.test(className)) {
+    return { width: 600, height: 600 };
+  }
+
+  return { width: 1200, height: 800 };
+}
+
+function encodePlaceholderText(input: string): string {
+  const base = input.replace(/\s+/g, ' ').trim().slice(0, 48) || 'Placeholder Image';
+  return encodeURIComponent(base).replace(/%20/g, '+');
+}
+
+function buildPlaceholdSrc(node: DesignNode): string {
+  const { width, height } = inferPlaceholderSize(node);
+  const text = encodePlaceholderText(node.name || node.id || 'Placeholder Image');
+  return `${PLACEHOLDER_BASE_URL}/${width}x${height}/${PLACEHOLDER_BG}/${PLACEHOLDER_FG}/png?text=${text}&font=roboto`;
+}
+
+function normalizeImageSrc(node: DesignNode): string {
+  const src = node.src?.trim();
+  if (!src) {
+    return buildPlaceholdSrc(node);
+  }
+
+  if (/^https?:\/\/(?:www\.)?placehold\.co\//i.test(src)) {
+    return src;
+  }
+
+  return buildPlaceholdSrc(node);
+}
+
 function normalizeNodeClassName(node: DesignNode, path: string[]): string | undefined {
   const existing = node.className?.trim();
   const isRoot = path.length === 0;
@@ -394,31 +482,53 @@ function normalizeDesignNode(
     children: normalizedChildren,
   };
 
+  const normalizedSrc =
+    normalizedNode.type === 'image'
+      ? normalizeImageSrc(normalizedNode)
+      : normalizedNode.src;
+
   return {
     ...normalizedNode,
     className: normalizeNodeClassName(normalizedNode, path),
+    src: normalizedSrc,
   };
 }
 
-function parseDesignNode(content: string): DesignNode {
+function parseDesignNodeUnsafe(content: string): DesignNode {
   const sanitizedContent = sanitizeModelResponse(content);
   const jsonFragment = extractFirstJsonObject(sanitizedContent);
   const source = jsonFragment || sanitizedContent;
 
+  const parsed = tryParseJsonCandidates(source);
+
+  if (!isDesignNode(parsed)) {
+    throw new Error('The AI returned JSON, but it does not match the expected design schema.');
+  }
+
+  const rootNode = ensureRootContainer(parsed);
+  return normalizeDesignNode(rootNode);
+}
+
+function parseDesignNode(content: string): DesignNode {
   try {
-    const parsed = tryParseJsonCandidates(source);
-
-    if (!isDesignNode(parsed)) {
-      throw new Error('The AI returned JSON, but it does not match the expected design schema.');
-    }
-
-    const rootNode = ensureRootContainer(parsed);
-    return normalizeDesignNode(rootNode);
+    return parseDesignNodeUnsafe(content);
   } catch (error) {
     console.warn('[Frontend] Failed to parse AI design JSON:', String(error));
     throw new Error(
       'The AI response was not valid JSON. Please try again or rephrase the prompt.'
     );
+  }
+}
+
+function tryParsePreviewDesignNode(content: string): DesignNode | null {
+  if (content.trim().length < PREVIEW_MIN_CONTENT_LENGTH) {
+    return null;
+  }
+
+  try {
+    return parseDesignNodeUnsafe(content);
+  } catch {
+    return null;
   }
 }
 
@@ -483,20 +593,35 @@ function getFallbackDesign(message: string): DesignNode {
 
 export async function generateDesignFromPrompt(
   userPrompt: string,
-  onUpdate?: (chunk: { reasoning?: string; content?: string }) => void
+  onUpdate?: (chunk: { reasoning?: string; content?: string }) => void,
+  onPreviewDesign?: (design: DesignNode) => void
 ): Promise<DesignNode> {
   console.log('[Frontend] Starting design request for prompt:', userPrompt);
 
   const controller = new AbortController();
-  let didTimeout = false;
+  let didFirstChunkTimeout = false;
+  let firstChunkReceived = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-  const timeoutId = setTimeout(() => {
-    didTimeout = true;
-    console.warn(
-      `[Frontend] Timeout detected after ${FRONTEND_TIMEOUT_MS / 1000}s while waiting for the backend`
-    );
-    controller.abort();
-  }, FRONTEND_TIMEOUT_MS);
+  const clearFirstChunkTimeout = () => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
+
+  const startFirstChunkTimeout = () => {
+    clearFirstChunkTimeout();
+    timeoutId = setTimeout(() => {
+      didFirstChunkTimeout = true;
+      console.warn(
+        `[Frontend] First chunk timeout after ${FRONTEND_FIRST_CHUNK_TIMEOUT_MS / 1000}s while waiting for stream activity`
+      );
+      controller.abort();
+    }, FRONTEND_FIRST_CHUNK_TIMEOUT_MS);
+  };
+
+  startFirstChunkTimeout();
 
   try {
     console.log('[Frontend] Sending fetch to /api/generate-design...');
@@ -528,10 +653,17 @@ export async function generateDesignFromPrompt(
     const decoder = new TextDecoder();
     let buffer = '';
     let fullContent = '';
+    let lastPreviewEmit = 0;
+    let lastPreviewSignature = '';
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+
+      if (!firstChunkReceived) {
+        firstChunkReceived = true;
+        clearFirstChunkTimeout();
+      }
       
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -555,6 +687,25 @@ export async function generateDesignFromPrompt(
               if (delta.content) {
                 chunk.content = delta.content;
                 fullContent += delta.content;
+
+                if (onPreviewDesign) {
+                  const now = performance.now();
+                  const shouldTryPreview = now - lastPreviewEmit >= PREVIEW_EMIT_INTERVAL_MS;
+
+                  if (shouldTryPreview) {
+                    const preview = tryParsePreviewDesignNode(fullContent);
+
+                    if (preview) {
+                      const signature = `${preview.id || 'root'}:${preview.children?.length || 0}:${fullContent.length}`;
+                      if (signature !== lastPreviewSignature) {
+                        onPreviewDesign(preview);
+                        lastPreviewSignature = signature;
+                      }
+                    }
+
+                    lastPreviewEmit = now;
+                  }
+                }
               }
               
               if (onUpdate && (chunk.reasoning || chunk.content)) {
@@ -581,22 +732,30 @@ export async function generateDesignFromPrompt(
     console.log('[Frontend] Design JSON parsed successfully:', parsedJson);
     return parsedJson;
   } catch (error) {
-    console.error('[Frontend] Request or parsing exception:', error);
+    if (error instanceof Error && error.name === 'AbortError') {
+      if (didFirstChunkTimeout) {
+        console.warn(
+          `[Frontend] Request aborted after first chunk timeout (${FRONTEND_FIRST_CHUNK_TIMEOUT_MS / 1000}s).`
+        );
+        return getFallbackDesign(
+          'The AI server did not start streaming in time. Please try again in a moment.'
+        );
+      }
 
-    if (error instanceof Error && error.name === 'AbortError' && didTimeout) {
-      return getFallbackDesign(
-        'The AI request took too long to finish. Please try again in a moment.'
-      );
+      console.warn('[Frontend] Request aborted before completion.');
+      return getFallbackDesign('The request was interrupted. Please try again.');
     }
 
     if (error instanceof TypeError) {
+      console.warn('[Frontend] Network error while contacting the backend:', error.message);
       return getFallbackDesign(
         "We couldn't reach the AI server. Please verify that the backend is running."
       );
     }
 
+    console.error('[Frontend] Request or parsing exception:', error);
     throw error;
   } finally {
-    clearTimeout(timeoutId);
+    clearFirstChunkTimeout();
   }
 }

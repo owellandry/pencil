@@ -4,6 +4,13 @@
 
 @layer base {
   :root {
+    --brand-dark-rgb: 20 20 19;
+    --brand-light-rgb: 250 249 245;
+    --brand-mid-rgb: 176 174 165;
+    --brand-subtle-rgb: 232 230 220;
+    --brand-orange-rgb: 217 119 87;
+    --brand-blue-rgb: 106 155 204;
+    --brand-green-rgb: 120 140 93;
     --background: 0 0% 100%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;

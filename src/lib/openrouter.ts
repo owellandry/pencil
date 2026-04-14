@@ -34,6 +34,7 @@ STRICT OUTPUT CONTRACT:
    - bg-brand-blue, text-brand-blue (#6a9bcc)
    - bg-brand-green, text-brand-green (#788c5d)
 9. Use font-serif for major headlines and font-sans for body/navigation/meta text.
+10. Never use raw hex colors or non-brand color utilities in className (no text-white, no bg-black, no #xxxxxx).
 
 MANDATORY PAGE BLUEPRINT (unless the user explicitly asks for a smaller fragment):
 - Section 1: Navbar/Header with logo area, 3+ nav links, and at least 1 button.
@@ -41,6 +42,32 @@ MANDATORY PAGE BLUEPRINT (unless the user explicitly asks for a smaller fragment
 - Section 3: Features/Services/Products section with 3+ cards (cards include icon or image + title + copy).
 - Section 4: Social proof, testimonial, stats, pricing, or FAQ section.
 - Section 5: Footer with grouped links and brand/legal text.
+
+JSON INFORMATION ARCHITECTURE (mandatory):
+- Root container MUST have exactly one direct child called "Page Shell".
+- "Page Shell" MUST contain top-level section containers in this order:
+  1) "Header Section"
+  2) "Hero Section"
+  3) "Primary Content Section"
+  4) "Secondary Content Section"
+  5) "Footer Section"
+- Every top-level section must have:
+  - unique background/spacing treatment
+  - internal containers named with semantic precision
+  - at least 2 nested groups (example: "Header Left", "Header Right")
+- Use clear id prefixes for structure:
+  - header-*, nav-*, hero-*, content-*, feature-*, cta-*, footer-*
+
+HEADER DETAIL RULES (high priority):
+- Header must be deeply structured and production-realistic.
+- Include these groups:
+  - "Header Bar" (sticky-ready structure)
+  - "Brand Cluster" (logo/icon + brand text)
+  - "Primary Navigation" (3 to 6 links)
+  - "Header Actions" (at least 2 actions, one primary button)
+  - optional "Announcement Strip" above header bar
+- Header spacing and hierarchy must feel premium, not generic.
+- Header should include at least one icon and one subtle supporting text element.
 
 IMAGE SYSTEM RULES (critical):
 - Do NOT place image nodes as loose full-page elements.
@@ -51,6 +78,15 @@ IMAGE SYSTEM RULES (critical):
 - The image node inside that frame MUST use:
   - "className": "w-full h-full object-cover"
 - Include at least 2 image frames in full-page outputs (hero media + content card/gallery).
+- ALL image "src" values MUST use only https://placehold.co placeholders (no other domains).
+- Placeholder source format must be:
+  - https://placehold.co/<width>x<height>/141413/faf9f5/png?text=<label>&font=roboto
+- Use dimensions between 10 and 4000 px.
+- Recommended default dimensions:
+  - Hero media: 1600x900
+  - Section/card image: 800x600
+  - Square/thumb/avatar: 400x400
+- Keep placeholder text short and semantic (example: "Hero+Image", "Feature+Card+01").
 
 COMPOSITION QUALITY RULES:
 - Avoid flat structure where root children are mostly text nodes.
@@ -59,6 +95,7 @@ COMPOSITION QUALITY RULES:
 - Use contrast zones (light/dark sections), spacing rhythm, and intentional hierarchy.
 - Include at least 3 buttons across the page in realistic positions.
 - Include at least 2 icon nodes.
+- Each section must have a distinct composition (different alignment, card style, spacing cadence, or media treatment).
 - Keep layout production-feasible and visually coherent on mobile and desktop.
 
 JSON SCHEMA:

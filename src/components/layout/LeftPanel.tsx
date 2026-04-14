@@ -16,6 +16,8 @@ interface LeftPanelProps {
   collapsed: boolean
   onToggleCollapsed: () => void
   currentDesign: DesignNode | null
+  selectedNodeId: string | null
+  onSelectNode: (nodeId: string) => void
 }
 
 interface LayerRow {
@@ -99,6 +101,8 @@ export function LeftPanel({
   collapsed,
   onToggleCollapsed,
   currentDesign,
+  selectedNodeId,
+  onSelectNode,
 }: LeftPanelProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set())
@@ -181,7 +185,8 @@ export function LeftPanel({
                   isOpen={!collapsedIds.has(row.id) || Boolean(searchQuery.trim())}
                   onToggle={() => handleToggleRow(row.id, row.hasChildren)}
                   subtitle={row.depth === 0 ? 'Root' : NODE_TYPE_BADGE[row.nodeType]}
-                  active={row.depth === 0}
+                  active={row.id === selectedNodeId}
+                  onSelect={() => onSelectNode(row.id)}
                 />
               ))
             ) : (

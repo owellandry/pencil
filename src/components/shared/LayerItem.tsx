@@ -9,6 +9,7 @@ interface LayerItemProps {
   isOpen?: boolean
   active?: boolean
   onToggle?: () => void
+  onSelect?: () => void
   subtitle?: string
 }
 
@@ -20,6 +21,7 @@ export function LayerItem({
   isOpen = false,
   active = false,
   onToggle,
+  onSelect,
   subtitle,
 }: LayerItemProps) {
   return (
@@ -30,11 +32,20 @@ export function LayerItem({
           : 'text-brand-mid hover:bg-brand-subtle/50 hover:text-brand-dark'
       }`}
       style={{ paddingLeft: `${8 + depth * 12}px` }}
-      onClick={onToggle}
+      onClick={onSelect}
     >
       <div className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
         {hasChildren ? (
-          <ChevronRight className={`h-3.5 w-3.5 opacity-60 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+          <button
+            type="button"
+            className="flex items-center justify-center h-4 w-4 rounded hover:bg-brand-mid/10"
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggle?.()
+            }}
+          >
+            <ChevronRight className={`h-3.5 w-3.5 opacity-60 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+          </button>
         ) : (
           <span className="block h-1.5 w-1.5 rounded-full bg-brand-mid/60 group-hover:bg-brand-dark/60" />
         )}

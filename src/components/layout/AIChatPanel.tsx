@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, Send, Wand2, BrainCircuit } from 'lucide-react'
+import { BrainCircuit, ChevronDown, Loader2, Send, Wand2, X } from 'lucide-react'
 import type { DesignNode } from '../../types/design'
 import { generateDesignFromPrompt } from '../../server/openrouter'
 
@@ -13,13 +13,49 @@ interface Message {
 
 interface AIChatPanelProps {
   onDesignGenerated: (design: DesignNode) => void
+  onDesignPreview?: (design: DesignNode) => void
+  currentDesign: DesignNode | null
+  aiEditTargetNode: DesignNode | null
+  onClearAIEditTarget: () => void
 }
 
-export function AIChatPanel({ onDesignGenerated }: AIChatPanelProps) {
+function buildTargetedEditPrompt(
+  userInstruction: string,
+  targetNode: DesignNode,
+  currentDesign: DesignNode
+): string {
+  const targetNodeJson = JSON.stringify(targetNode)
+  const designJson = JSON.stringify(currentDesign)
+
+  return [
+    'You are editing an EXISTING design JSON.',
+    'IMPORTANT:',
+    '- Keep the overall layout and structure intact unless explicitly requested.',
+    '- Focus edits on the selected element and closely related local context.',
+    '- Return ONLY one valid JSON object that represents the FULL updated design.',
+    '',
+    `SELECTED_NODE_ID: ${targetNode.id || 'unknown'}`,
+    `SELECTED_NODE_NAME: ${targetNode.name || 'unnamed'}`,
+    `SELECTED_NODE_TYPE: ${targetNode.type}`,
+    `SELECTED_NODE_JSON: ${targetNodeJson}`,
+    '',
+    `USER_CHANGE_REQUEST: ${userInstruction}`,
+    '',
+    `CURRENT_DESIGN_JSON: ${designJson}`,
+  ].join('\n')
+}
+
+export function AIChatPanel({
+  onDesignGenerated,
+  onDesignPreview,
+  currentDesign,
+  aiEditTargetNode,
+  onClearAIEditTarget,
+}: AIChatPanelProps) {
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'assistant',
-      content: 'Hello! I can help you design or modify this layout. What would you like to create today?',
+      content: 'Hola. Estoy listo para generar o corregir tu diseño. Selecciona un elemento y elige "Pedir a IA" para editarlo con contexto.',
     },
   ])
   const [input, setInput] = useState('')
@@ -28,9 +64,40 @@ export function AIChatPanel({ onDesignGenerated }: AIChatPanelProps) {
 
   useEffect(() => {
     if (messagesEndRef.current) {
-      messagesEndRef.current.scrollTop = messagesEndRef.current.scrollHeight;
+      messagesEndRef.current.scrollTop = messagesEndRef.current.scrollHeight
     }
   }, [messages])
+
+  const getThinkingPreview = (message: Message): string => {
+    const reasoning = message.reasoning?.trim()
+    if (reasoning) {
+      return reasoning
+    }
+
+    const rawContent = message.rawContent?.trim()
+    if (!rawContent) {
+      return ''
+    }
+
+    const thinkMatch = rawContent.match(/<think>([\s\S]*?)(?:<\/think>|$)/i)
+    if (thinkMatch?.[1]?.trim()) {
+      return thinkMatch[1].trim()
+    }
+
+    return rawContent.replace(/\s+/g, ' ').trim()
+  }
+
+  const getThinkingLabel = (message: Message): string => {
+    if (message.reasoning?.trim()) {
+      return 'Thinking trace'
+    }
+
+    if (message.rawContent?.trim()) {
+      return 'Generation trace'
+    }
+
+    return 'Thinking'
+  }
 
   const submitPrompt = async (rawPrompt: string) => {
     const userMessage = rawPrompt.trim()
@@ -39,88 +106,93 @@ export function AIChatPanel({ onDesignGenerated }: AIChatPanelProps) {
       return
     }
 
-    console.log(`[AIChatPanel] User submitted prompt: "${userMessage}"`)
+    const hasAiTarget = Boolean(aiEditTargetNode && currentDesign)
+    const visibleUserMessage = hasAiTarget
+      ? `[Elemento: ${aiEditTargetNode?.name || aiEditTargetNode?.id}] ${userMessage}`
+      : userMessage
+
+    const promptForModel =
+      hasAiTarget && aiEditTargetNode && currentDesign
+        ? buildTargetedEditPrompt(userMessage, aiEditTargetNode, currentDesign)
+        : userMessage
 
     setInput('')
     setIsLoading(true)
 
     setMessages((prev) => [
       ...prev,
-      { role: 'user', content: userMessage },
-      { role: 'assistant', content: '', reasoning: '', rawContent: '', isThinkingExpanded: true }
+      { role: 'user', content: visibleUserMessage },
+      { role: 'assistant', content: '', reasoning: '', rawContent: '', isThinkingExpanded: true },
     ])
 
     try {
-      const designJson = await generateDesignFromPrompt(userMessage, (chunk) => {
-        setMessages((prev) => {
-          const newMessages = [...prev]
-          const lastMsg = { ...newMessages[newMessages.length - 1] }
+      const designJson = await generateDesignFromPrompt(
+        promptForModel,
+        (chunk) => {
+          setMessages((prev) => {
+            const next = [...prev]
+            const lastMsg = { ...next[next.length - 1] }
 
-          if (lastMsg && lastMsg.role === 'assistant') {
-            if (chunk.reasoning) {
-              lastMsg.reasoning = (lastMsg.reasoning || '') + chunk.reasoning;
-              lastMsg.isThinkingExpanded = true;
-            }
-            if (chunk.content) {
-              lastMsg.rawContent = (lastMsg.rawContent || '') + chunk.content;
+            if (lastMsg && lastMsg.role === 'assistant') {
+              if (chunk.reasoning) {
+                lastMsg.reasoning = (lastMsg.reasoning || '') + chunk.reasoning
+                lastMsg.isThinkingExpanded = true
+              }
+              if (chunk.content) {
+                lastMsg.rawContent = (lastMsg.rawContent || '') + chunk.content
 
-              if (!lastMsg.reasoning && lastMsg.rawContent.includes('<think>')) {
-                const match = lastMsg.rawContent.match(/<think>([\s\S]*?)(?:<\/think>|$)/);
-                if (match) {
-                  lastMsg.reasoning = match[1];
-                  lastMsg.isThinkingExpanded = true;
+                if (!lastMsg.reasoning && lastMsg.rawContent.includes('<think>')) {
+                  const match = lastMsg.rawContent.match(/<think>([\s\S]*?)(?:<\/think>|$)/)
+                  if (match) {
+                    lastMsg.reasoning = match[1]
+                    lastMsg.isThinkingExpanded = true
+                  }
                 }
               }
 
-              const contentWithoutThink = lastMsg.rawContent.replace(/<think>[\s\S]*?(?:<\/think>|$)/, '').trim();
-              if (contentWithoutThink.length > 0) {
-                lastMsg.isThinkingExpanded = false;
-              }
+              next[next.length - 1] = lastMsg
+              return next
             }
-            newMessages[newMessages.length - 1] = lastMsg;
-            return newMessages;
-          }
-          return prev;
-        });
-      });
+
+            return prev
+          })
+        },
+        (previewDesign) => {
+          onDesignPreview?.(previewDesign)
+        }
+      )
 
       onDesignGenerated(designJson)
+      onClearAIEditTarget()
 
       setMessages((prev) => {
-        const newMessages = [...prev];
-        const lastMsg = { ...newMessages[newMessages.length - 1] };
+        const next = [...prev]
+        const lastMsg = { ...next[next.length - 1] }
         if (lastMsg && lastMsg.role === 'assistant') {
-          lastMsg.content = `I've generated a new design based on: "${userMessage}". It has been added to the canvas.`
-          lastMsg.isThinkingExpanded = false;
+          lastMsg.content = hasAiTarget
+            ? 'Listo. Actualicé el elemento seleccionado y refresqué el diseño.'
+            : `Generé un nuevo diseño basado en: "${userMessage}".`
+          lastMsg.isThinkingExpanded = false
         }
-        newMessages[newMessages.length - 1] = lastMsg;
-        return newMessages;
-      });
+        next[next.length - 1] = lastMsg
+        return next
+      })
     } catch (error) {
-      console.error('[AIChatPanel] Error while generating the design:', error)
       setMessages((prev) => {
-        const newMessages = [...prev];
-        const lastMsg = { ...newMessages[newMessages.length - 1] };
+        const next = [...prev]
+        const lastMsg = { ...next[next.length - 1] }
         if (lastMsg && lastMsg.role === 'assistant') {
-          lastMsg.content = `Sorry, there was an error generating the design: ${error instanceof Error ? error.message : 'Unknown error'
-            }`;
-          lastMsg.isThinkingExpanded = false;
+          lastMsg.content = `Hubo un error al generar el diseño: ${
+            error instanceof Error ? error.message : 'Unknown error'
+          }`
+          lastMsg.isThinkingExpanded = false
         }
-        newMessages[newMessages.length - 1] = lastMsg;
-        return newMessages;
-      });
+        next[next.length - 1] = lastMsg
+        return next
+      })
     } finally {
       setIsLoading(false)
     }
-  }
-
-  const handleSubmit = async () => {
-    await submitPrompt(input)
-  }
-
-  const handleQuickAction = (action: string) => {
-    setInput(action)
-    void submitPrompt(action)
   }
 
   return (
@@ -133,50 +205,85 @@ export function AIChatPanel({ onDesignGenerated }: AIChatPanelProps) {
       </div>
 
       <div ref={messagesEndRef} className="flex-1 overflow-y-auto p-5 space-y-6 scroll-smooth">
-        {messages.map((msg, idx) => (
-          <div key={idx} className={`flex flex-col gap-1 ${msg.role === 'user' ? 'items-end' : ''}`}>
-            <div
-              className={`px-4 py-3 rounded-2xl text-sm shadow-sm max-w-[90%] ${msg.role === 'user'
-                  ? 'bg-brand-dark text-brand-light rounded-tr-sm'
-                  : 'bg-brand-subtle text-brand-dark rounded-tl-sm border border-brand-mid/10'
+        {messages.map((msg, idx) => {
+          const thinkingPreview = getThinkingPreview(msg)
+          const showThinkingSection =
+            msg.role === 'assistant' && (Boolean(thinkingPreview) || (isLoading && idx === messages.length - 1))
+          const thinkingLabel = getThinkingLabel(msg)
+
+          return (
+            <div key={idx} className={`flex flex-col gap-1 ${msg.role === 'user' ? 'items-end' : ''}`}>
+              <div
+                className={`px-4 py-3 rounded-2xl text-sm shadow-sm max-w-[90%] ${
+                  msg.role === 'user'
+                    ? 'bg-brand-dark text-brand-light rounded-tr-sm'
+                    : 'bg-brand-subtle text-brand-dark rounded-tl-sm border border-brand-mid/10'
                 }`}
-            >
-              {msg.reasoning && (
-                <div className="mb-3">
-                  <button
-                    onClick={() => {
-                      setMessages(prev => {
-                        const n = [...prev];
-                        n[idx] = { ...n[idx], isThinkingExpanded: !n[idx].isThinkingExpanded };
-                        return n;
-                      })
-                    }}
-                    className="flex items-center gap-1.5 font-medium text-brand-orange/80 hover:text-brand-orange transition-colors text-[13px] outline-none"
-                  >
-                    <BrainCircuit className="h-3.5 w-3.5" />
-                    <span>Thinking Process</span>
-                    <Wand2 className={`h-3 w-3 ml-1 transition-transform ${msg.isThinkingExpanded ? 'rotate-180 opacity-50' : 'opacity-100'}`} />
-                  </button>
-                  {msg.isThinkingExpanded && (
-                    <div className="text-brand-mid italic mt-2 pb-3 border-b border-brand-mid/10 text-[13px] leading-relaxed max-h-[300px] overflow-y-auto min-w-[200px] scrollbar-hide whitespace-pre-wrap animate-in fade-in slide-in-from-top-2">
-                      {msg.reasoning}
+              >
+                {showThinkingSection && (
+                  <div className="mb-3 rounded-xl border border-brand-mid/20 bg-brand-light/70">
+                    <button
+                      onClick={() => {
+                        setMessages((prev) => {
+                          const next = [...prev]
+                          next[idx] = { ...next[idx], isThinkingExpanded: !next[idx].isThinkingExpanded }
+                          return next
+                        })
+                      }}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left gap-2"
+                    >
+                      <span className="flex items-center gap-1.5 font-medium text-brand-orange text-[13px]">
+                        <BrainCircuit className="h-3.5 w-3.5" />
+                        <span>{thinkingLabel}</span>
+                      </span>
+                      <ChevronDown
+                        className={`h-4 w-4 text-brand-mid transition-transform ${
+                          msg.isThinkingExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    <div
+                      className={`transition-all duration-300 overflow-hidden ${
+                        msg.isThinkingExpanded ? 'max-h-72 opacity-100' : 'max-h-0 opacity-0'
+                      }`}
+                    >
+                      <div className="px-3 pb-3 text-[12px] leading-relaxed text-brand-mid border-t border-brand-mid/10 whitespace-pre-wrap overflow-y-auto max-h-64">
+                        {thinkingPreview || 'Waiting for model trace...'}
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
-              {msg.content}
-              {!msg.content && msg.role === 'assistant' && isLoading && idx === messages.length - 1 && (
-                <div className="flex items-center gap-2 text-brand-mid/80 font-medium">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-orange" />
-                  <span>{msg.reasoning ? 'Building layout...' : 'Thinking...'}</span>
-                </div>
-              )}
+                  </div>
+                )}
+
+                {msg.content}
+                {!msg.content && msg.role === 'assistant' && isLoading && idx === messages.length - 1 && (
+                  <div className="flex items-center gap-2 text-brand-mid/80 font-medium">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-orange" />
+                    <span>{thinkingPreview ? 'Updating generation trace...' : 'Thinking...'}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
 
       <div className="p-4 bg-brand-light border-t border-brand-mid/10 shrink-0">
+        {aiEditTargetNode && (
+          <div className="mb-2 flex items-center justify-between rounded-lg border border-brand-orange/30 bg-brand-orange/10 px-2.5 py-1.5">
+            <span className="text-xs text-brand-dark">
+              Editando elemento con IA: <strong>{aiEditTargetNode.name || aiEditTargetNode.id}</strong>
+            </span>
+            <button
+              onClick={onClearAIEditTarget}
+              className="text-brand-mid hover:text-brand-dark transition-colors"
+              title="Quitar contexto de elemento"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="relative">
           <textarea
             value={input}
@@ -184,35 +291,24 @@ export function AIChatPanel({ onDesignGenerated }: AIChatPanelProps) {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                void handleSubmit()
+                void submitPrompt(input)
               }
             }}
-            placeholder="Describe what you want to design..."
+            placeholder={
+              aiEditTargetNode
+                ? 'Describe cómo quieres cambiar este elemento...'
+                : 'Describe what you want to design...'
+            }
             className="w-full h-24 bg-brand-subtle/50 border border-brand-mid/30 rounded-xl p-3 pr-10 text-sm focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-all placeholder:text-brand-mid resize-none"
             disabled={isLoading}
           />
           <button
-            onClick={() => void handleSubmit()}
+            onClick={() => void submitPrompt(input)}
             disabled={isLoading || !input.trim()}
             className="absolute bottom-3 right-3 w-8 h-8 bg-brand-dark text-brand-light rounded-lg flex items-center justify-center hover:bg-brand-orange transition-colors shadow-sm disabled:opacity-50 disabled:hover:bg-brand-dark"
           >
             <Send className="h-4 w-4" />
           </button>
-        </div>
-
-        <div className="flex gap-2 mt-3 overflow-x-auto pb-1 scrollbar-hide">
-          <span
-            onClick={() => handleQuickAction('Generate a pricing page with 3 tiers')}
-            className="shrink-0 text-[10px] font-medium px-2.5 py-1 bg-brand-subtle border border-brand-mid/20 rounded-full text-brand-mid cursor-pointer hover:text-brand-dark hover:border-brand-mid/40"
-          >
-            Pricing page
-          </span>
-          <span
-            onClick={() => handleQuickAction('Create a hero section for a creative agency')}
-            className="shrink-0 text-[10px] font-medium px-2.5 py-1 bg-brand-subtle border border-brand-mid/20 rounded-full text-brand-mid cursor-pointer hover:text-brand-dark hover:border-brand-mid/40"
-          >
-            Hero section
-          </span>
         </div>
       </div>
     </div>
