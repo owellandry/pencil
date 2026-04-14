@@ -336,3 +336,68 @@ export async function requestOpenRouterDesign(prompt: string) {
     clearTimeout(timeoutId);
   }
 }
+
+export async function requestOpenRouterDesignStream(prompt: string): Promise<ReadableStream<Uint8Array>> {
+  const apiKey = process.env.OPENROUTER_API_KEY || process.env.VITE_OPENROUTER_API_KEY;
+  const model =
+    process.env.OPENROUTER_MODEL ||
+    process.env.VITE_OPENROUTER_MODEL ||
+    'arcee-ai/trinity-large-preview:free';
+
+  if (!apiKey) {
+    throw new OpenRouterRequestError(
+      'Missing OPENROUTER_API_KEY on the server environment',
+      500
+    );
+  }
+
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+    'HTTP-Referer': 'https://trae.ai',
+    'X-Title': 'Pencil AI Studio',
+  };
+
+  const body: OpenRouterPayload = {
+    model,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: prompt },
+    ],
+    temperature: 0.4,
+    stream: true,
+  };
+
+  try {
+    const response = await fetch(OPENROUTER_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      const rawText = await response.text();
+      let upstreamError = null;
+      try {
+        const payload = JSON.parse(rawText.trim());
+        upstreamError = extractErrorMessage(payload);
+      } catch {
+        upstreamError = null;
+      }
+      throw new OpenRouterRequestError(
+        upstreamError || `OpenRouter request failed with status ${response.status}`,
+        response.status
+      );
+    }
+
+    if (!response.body) {
+      throw new OpenRouterRequestError('No body returned from OpenRouter', 500);
+    }
+
+    return response.body;
+  } catch (error) {
+    if (error instanceof OpenRouterRequestError) throw error;
+    console.error('[OpenRouter] Unexpected streaming exception:', error);
+    throw new OpenRouterRequestError('Internal server error while streaming from OpenRouter', 500);
+  }
+}

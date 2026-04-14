@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import {
   OpenRouterRequestError,
-  requestOpenRouterDesign,
+  requestOpenRouterDesignStream,
 } from '@/lib/openrouter';
 
-export const runtime = 'nodejs';
+export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
@@ -26,8 +26,15 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await requestOpenRouterDesign(prompt);
-    return NextResponse.json(result);
+    const stream = await requestOpenRouterDesignStream(prompt);
+    
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+      },
+    });
   } catch (error) {
     if (error instanceof OpenRouterRequestError) {
       return NextResponse.json({ error: error.message }, { status: error.status });

@@ -119,7 +119,7 @@ export function CanvasArea({ activeTool, isAIMode, onToggleAIMode, currentDesign
           onClick={onToggleAIMode}
           className="absolute top-4 sm:top-6 left-4 sm:left-6 bg-brand-dark text-brand-light hover:bg-brand-dark/90 px-4 py-2 rounded-full text-sm font-medium flex items-center gap-2 shadow-lg z-20 transition-all hover:scale-105"
         >
-          ← Back to Design Mode
+          {"<- Back to Design Mode"}
         </button>
       )}
 
@@ -151,7 +151,7 @@ export function CanvasArea({ activeTool, isAIMode, onToggleAIMode, currentDesign
               </div>
               <h2 className="font-serif text-2xl text-brand-dark font-medium mb-2">Empty Canvas</h2>
               <p className="text-brand-mid text-sm max-w-sm text-center">
-                Use the AI Design Assistant (✨) in the sidebar to generate your first layout, or start drawing manually.
+                Use the AI Design Assistant in the sidebar to generate your first layout, or start drawing manually.
               </p>
             </div>
           )}
@@ -165,3 +165,4 @@ export function CanvasArea({ activeTool, isAIMode, onToggleAIMode, currentDesign
     </div>
   )
 }
+

@@ -182,7 +182,190 @@ function buildNodeName(node: DesignNode, siblingIndex: number): string {
   return `${NODE_TYPE_LABEL[node.type]} ${siblingIndex + 1}`;
 }
 
-function normalizeDesignNode(node: DesignNode, path: string[] = []): DesignNode {
+function splitClassName(className?: string): string[] {
+  if (!className?.trim()) {
+    return [];
+  }
+
+  return className
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function mergeClassNames(...classNames: Array<string | undefined>): string | undefined {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+
+  for (const className of classNames) {
+    for (const token of splitClassName(className)) {
+      if (seen.has(token)) {
+        continue;
+      }
+
+      seen.add(token);
+      merged.push(token);
+    }
+  }
+
+  return merged.length > 0 ? merged.join(' ') : undefined;
+}
+
+function hasClassPattern(className: string | undefined, pattern: RegExp): boolean {
+  if (!className) {
+    return false;
+  }
+
+  return pattern.test(className);
+}
+
+function isImageFrameContainer(node: DesignNode): boolean {
+  if (node.type !== 'container') {
+    return false;
+  }
+
+  const className = node.className || '';
+  const hasOverflow = /\boverflow-hidden\b/.test(className);
+  const hasRounded = /\brounded(?:-[a-z0-9]+)?\b/.test(className);
+  const hasSizing =
+    /\b(?:h-(?!full\b)[^\s]+|min-h-[^\s]+|max-h-[^\s]+|aspect-[^\s]+)\b/.test(className);
+  const nameIndicatesFrame = /\bimage\s*frame\b/i.test(node.name || '');
+
+  return (hasOverflow && hasRounded && hasSizing) || nameIndicatesFrame;
+}
+
+function maybeWrapImageNode(node: DesignNode, siblingIndex: number): DesignNode {
+  if (node.type !== 'image') {
+    return node;
+  }
+
+  const className = node.className || '';
+  const alreadySelfFramed =
+    /\boverflow-hidden\b/.test(className) &&
+    /\brounded(?:-[a-z0-9]+)?\b/.test(className) &&
+    /\b(?:h-(?!full\b)[^\s]+|min-h-[^\s]+|max-h-[^\s]+|aspect-[^\s]+)\b/.test(className);
+
+  if (alreadySelfFramed) {
+    return node;
+  }
+
+  const imageName = node.name?.trim() || `Image ${siblingIndex + 1}`;
+  const imageIdBase = node.id?.trim() || `image-${siblingIndex + 1}`;
+
+  return {
+    id: `${imageIdBase}-frame`,
+    name: `${imageName} Frame`,
+    type: 'container',
+    className:
+      'w-full overflow-hidden rounded-2xl min-h-56 md:min-h-72 bg-brand-subtle/30 shadow-md',
+    children: [
+      {
+        ...node,
+        className: mergeClassNames('w-full h-full object-cover', node.className),
+      },
+    ],
+  };
+}
+
+function normalizeNodeClassName(node: DesignNode, path: string[]): string | undefined {
+  const existing = node.className?.trim();
+  const isRoot = path.length === 0;
+  const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+
+  if (node.type === 'container') {
+    const rootBaseClasses = isRoot
+      ? 'w-full max-w-6xl mx-auto bg-brand-light text-brand-dark rounded-2xl overflow-hidden border border-brand-mid/20 shadow-2xl'
+      : undefined;
+
+    const widthClass = !hasClassPattern(existing, /\bw-(?:full|screen|[0-9/]+)\b/) ? 'w-full' : undefined;
+    const layoutClass =
+      hasChildren && !hasClassPattern(existing, /\b(?:flex|grid|block|inline-flex|inline-grid)\b/)
+        ? 'flex flex-col'
+        : undefined;
+    const gapClass =
+      hasChildren &&
+      node.children &&
+      node.children.length > 1 &&
+      !hasClassPattern(existing, /\b(?:gap|space-x|space-y)-[^\s]+\b/)
+        ? 'gap-6'
+        : undefined;
+
+    return mergeClassNames(rootBaseClasses, widthClass, layoutClass, gapClass, existing);
+  }
+
+  if (node.type === 'text') {
+    const colorClass = !hasClassPattern(existing, /\btext-brand-(?:dark|mid|light|orange|blue|green|subtle)\b/)
+      ? 'text-brand-dark'
+      : undefined;
+    const sizeClass = !hasClassPattern(existing, /\btext-(?:xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|6xl)\b/)
+      ? 'text-base'
+      : undefined;
+    const leadingClass = !hasClassPattern(existing, /\bleading-[^\s]+\b/) ? 'leading-relaxed' : undefined;
+
+    return mergeClassNames(colorClass, sizeClass, leadingClass, existing);
+  }
+
+  if (node.type === 'button') {
+    const baseClasses =
+      'inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-semibold transition-colors duration-200';
+    const colorClass =
+      hasClassPattern(existing, /\bbg-brand-(?:dark|orange|blue|green|mid|subtle|light)\b/) &&
+      hasClassPattern(existing, /\btext-brand-(?:dark|light|mid|orange|blue|green|subtle)\b/)
+        ? undefined
+        : 'bg-brand-dark text-brand-light hover:bg-brand-orange';
+
+    return mergeClassNames(baseClasses, colorClass, existing);
+  }
+
+  if (node.type === 'image') {
+    const widthClass = !hasClassPattern(existing, /\bw-(?:full|screen|[0-9/]+)\b/) ? 'w-full' : undefined;
+    const heightClass = !hasClassPattern(existing, /\bh-(?:full|screen|[0-9/]+)\b/) ? 'h-full' : undefined;
+    const hasFixedSize = hasClassPattern(
+      existing,
+      /\b(?:h-(?!full\b)[^\s]+|min-h-[^\s]+|max-h-[^\s]+|aspect-[^\s]+)\b/
+    );
+    const sizeClass = !hasFixedSize
+      ? 'min-h-56 md:min-h-72'
+      : undefined;
+    const objectFitClass = !hasClassPattern(existing, /\bobject-(?:cover|contain|fill|none|scale-down)\b/)
+      ? 'object-cover'
+      : undefined;
+
+    return mergeClassNames(widthClass, heightClass, sizeClass, objectFitClass, existing);
+  }
+
+  if (node.type === 'icon') {
+    const sizeClass = !hasClassPattern(existing, /\b(?:w|h)-[^\s]+\b/) ? 'w-5 h-5' : undefined;
+    const colorClass = !hasClassPattern(existing, /\btext-brand-(?:dark|mid|light|orange|blue|green|subtle)\b/)
+      ? 'text-brand-dark'
+      : undefined;
+
+    return mergeClassNames(sizeClass, colorClass, existing);
+  }
+
+  return existing;
+}
+
+function ensureRootContainer(node: DesignNode): DesignNode {
+  if (node.type === 'container') {
+    return node;
+  }
+
+  return {
+    id: 'generated-root',
+    name: 'Generated Root',
+    type: 'container',
+    className:
+      'w-full max-w-6xl mx-auto bg-brand-light text-brand-dark rounded-2xl overflow-hidden border border-brand-mid/20 shadow-2xl p-6 md:p-10',
+    children: [node],
+  };
+}
+
+function normalizeDesignNode(
+  node: DesignNode,
+  path: string[] = [],
+  parentIsImageFrame = false
+): DesignNode {
   const siblingIndex = path.length === 0 ? 0 : Number(path[path.length - 1]) || 0;
   const nodeName = buildNodeName(node, siblingIndex);
   const baseId = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : slugify(nodeName);
@@ -191,16 +374,29 @@ function normalizeDesignNode(node: DesignNode, path: string[] = []): DesignNode 
   const fallbackId = `node${pathSuffix || '-1'}`;
 
   const normalizedChildren = Array.isArray(node.children)
-    ? node.children.map((child, childIndex) =>
-        normalizeDesignNode(child, [...path, String(childIndex)])
-      )
+    ? node.children.map((child, childIndex) => {
+        const preparedChild = parentIsImageFrame
+          ? child
+          : maybeWrapImageNode(child, childIndex);
+
+        return normalizeDesignNode(
+          preparedChild,
+          [...path, String(childIndex)],
+          isImageFrameContainer(preparedChild)
+        );
+      })
     : undefined;
 
-  return {
+  const normalizedNode: DesignNode = {
     ...node,
     id: `${slugify(baseId) || fallbackId}${pathSuffix}`,
     name: nodeName,
     children: normalizedChildren,
+  };
+
+  return {
+    ...normalizedNode,
+    className: normalizeNodeClassName(normalizedNode, path),
   };
 }
 
@@ -216,7 +412,8 @@ function parseDesignNode(content: string): DesignNode {
       throw new Error('The AI returned JSON, but it does not match the expected design schema.');
     }
 
-    return normalizeDesignNode(parsed);
+    const rootNode = ensureRootContainer(parsed);
+    return normalizeDesignNode(rootNode);
   } catch (error) {
     console.warn('[Frontend] Failed to parse AI design JSON:', String(error));
     throw new Error(
@@ -284,7 +481,10 @@ function getFallbackDesign(message: string): DesignNode {
   });
 }
 
-export async function generateDesignFromPrompt(userPrompt: string): Promise<DesignNode> {
+export async function generateDesignFromPrompt(
+  userPrompt: string,
+  onUpdate?: (chunk: { reasoning?: string; content?: string }) => void
+): Promise<DesignNode> {
   console.log('[Frontend] Starting design request for prompt:', userPrompt);
 
   const controller = new AbortController();
@@ -311,35 +511,73 @@ export async function generateDesignFromPrompt(userPrompt: string): Promise<Desi
       body: JSON.stringify({ prompt: userPrompt }),
     });
 
-    const endTime = performance.now();
-    const responseText = await response.text();
-
-    console.log(
-      `[Frontend] Backend responded in ${((endTime - startTime) / 1000).toFixed(2)}s`
-    );
-    console.log(`[Frontend] Status code: ${response.status} ${response.statusText}`);
-
     if (!response.ok) {
+      const responseText = await response.text();
       const backendError = extractBackendError(responseText);
       console.error(
         `[Frontend] Backend returned an error: ${response.status} - ${backendError}`
       );
       throw new Error(backendError);
     }
+    
+    if (!response.body) {
+      throw new Error('The backend did not return any stream body.');
+    }
 
-    const data = JSON.parse(responseText) as { content?: string; model?: string };
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullContent = '';
 
-    if (!data.content?.trim()) {
-      console.error('[Frontend] Unexpected backend payload:', data);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const dataStr = line.slice(6).trim();
+          if (dataStr === '[DONE]') continue;
+          if (!dataStr) continue;
+          
+          try {
+            const data = JSON.parse(dataStr);
+            const delta = data.choices?.[0]?.delta;
+            if (delta) {
+              const chunk: { reasoning?: string; content?: string } = {};
+              
+              if (delta.reasoning) {
+                chunk.reasoning = delta.reasoning;
+              }
+              if (delta.content) {
+                chunk.content = delta.content;
+                fullContent += delta.content;
+              }
+              
+              if (onUpdate && (chunk.reasoning || chunk.content)) {
+                onUpdate(chunk);
+              }
+            }
+          } catch {
+             // Ignore incomplete JSON chunks
+          }
+        }
+      }
+    }
+
+    const endTime = performance.now();
+    console.log(
+      `[Frontend] Stream finished in ${((endTime - startTime) / 1000).toFixed(2)}s`
+    );
+
+    if (!fullContent.trim()) {
       throw new Error('The backend did not return any design content.');
     }
 
-    console.log(
-      '[Frontend] Raw AI content preview:',
-      `${data.content.slice(0, 120)}${data.content.length > 120 ? '...' : ''}`
-    );
-
-    const parsedJson = parseDesignNode(data.content);
+    const parsedJson = parseDesignNode(fullContent);
     console.log('[Frontend] Design JSON parsed successfully:', parsedJson);
     return parsedJson;
   } catch (error) {

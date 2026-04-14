@@ -9,6 +9,63 @@ export default {
     './app/**/*.{ts,tsx}',
     './src/**/*.{ts,tsx}',
   ],
+  safelist: [
+    {
+      pattern: /^(block|inline-block|flex|inline-flex|grid|hidden|relative|absolute|sticky)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern:
+        /^(flex-(row|col)|items-(start|center|end)|justify-(start|center|between|end)|content-(start|center|end)|self-(start|center|end)|place-items-center|place-content-center|text-(left|center|right|justify))$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern: /^(w|h|min-h|max-h|max-w)-(full|screen|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|[0-9]+|1\/2|1\/3|2\/3|1\/4|2\/4|3\/4|1\/5|2\/5|3\/5|4\/5|1\/6|2\/6|3\/6|4\/6|5\/6)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern:
+        /^(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|space-x|space-y)-(0|0\.5|1|1\.5|2|2\.5|3|3\.5|4|5|6|7|8|9|10|11|12|14|16|20|24|28|32|36|40|44|48|52|56|60|64|72|80|96)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern: /^grid-cols-(1|2|3|4|5|6|12)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern: /^rounded(?:-(none|sm|md|lg|xl|2xl|3xl|full))?$/,
+    },
+    {
+      pattern: /^shadow(?:-(sm|md|lg|xl|2xl|none|inner))?$/,
+    },
+    {
+      pattern: /^text-(xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|6xl)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern: /^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|sans|serif)$/,
+    },
+    {
+      pattern: /^leading-(none|tight|snug|normal|relaxed|loose|3|4|5|6|7|8|9|10)$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern: /^tracking-(tighter|tight|normal|wide|wider|widest)$/,
+    },
+    {
+      pattern:
+        /^(bg|text|border)-brand-(dark|light|mid|subtle|orange|blue|green)(\/(5|10|20|30|40|50|60|70|80|90))?$/,
+      variants: ['sm', 'md', 'lg', 'hover'],
+    },
+    {
+      pattern: /^(overflow-hidden|overflow-auto|overflow-visible|object-(cover|contain|fill|none|scale-down))$/,
+      variants: ['sm', 'md', 'lg'],
+    },
+    {
+      pattern:
+        /^(transition|transition-colors|transition-all|duration-(75|100|150|200|300|500|700|1000)|ease-(linear|in|out|in-out))$/,
+    },
+  ],
   prefix: "",
   theme: {
     container: {
