@@ -28,7 +28,7 @@ export function DesignRenderer({ node, selectedNodeId, onSelectNode }: DesignRen
   const selectableClass = isSelected
     ? 'ring-2 ring-brand-orange ring-offset-2 ring-offset-brand-light shadow-[0_0_0_1px_rgba(217,119,87,0.35)]'
     : 'hover:ring-1 hover:ring-brand-orange/50'
-  const interactiveClass = 'transition-all duration-150 cursor-pointer'
+  const interactiveClass = 'cursor-pointer'
 
   const mergedImageFrameClass = mergeClasses(
     'relative isolate overflow-hidden rounded-2xl bg-brand-subtle/30 shadow-md w-full',

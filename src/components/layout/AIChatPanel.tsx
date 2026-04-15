@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BrainCircuit, ChevronDown, Loader2, Send, Wand2, X } from 'lucide-react'
 import type { DesignNode } from '../../types/design'
-import { generateDesignFromPrompt } from '../../server/openrouter'
+import { generateDesignFromPrompt, generateNodeFromPrompt } from '../../server/openrouter'
 
 interface Message {
   role: 'user' | 'assistant'
@@ -19,30 +19,330 @@ interface AIChatPanelProps {
   onClearAIEditTarget: () => void
 }
 
+function mergeClassNames(...values: Array<string | undefined>): string | undefined {
+  const seen = new Set<string>()
+  const merged: string[] = []
+
+  for (const value of values) {
+    if (!value?.trim()) {
+      continue
+    }
+
+    for (const token of value.trim().split(/\s+/)) {
+      if (!token || seen.has(token)) {
+        continue
+      }
+
+      seen.add(token)
+      merged.push(token)
+    }
+  }
+
+  return merged.length > 0 ? merged.join(' ') : undefined
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+}
+
+function collectNodeIds(node: DesignNode, bucket: Set<string> = new Set()): Set<string> {
+  if (node.id) {
+    bucket.add(node.id)
+  }
+
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectNodeIds(child, bucket)
+    }
+  }
+
+  return bucket
+}
+
+function assignUniqueIds(
+  node: DesignNode,
+  takenIds: Set<string>,
+  fallbackSeed = 'node'
+): DesignNode {
+  const seed = slugify(node.id || node.name || fallbackSeed) || slugify(fallbackSeed) || 'node'
+  let nextId = seed
+  let count = 2
+
+  while (takenIds.has(nextId)) {
+    nextId = `${seed}-${count}`
+    count += 1
+  }
+
+  takenIds.add(nextId)
+
+  const nextChildren = Array.isArray(node.children)
+    ? node.children.map((child, index) =>
+        assignUniqueIds(child, takenIds, `${nextId}-child-${index + 1}`)
+      )
+    : node.children
+
+  return {
+    ...node,
+    id: nextId,
+    children: nextChildren,
+  }
+}
+
+function findNodePath(root: DesignNode, targetId: string): DesignNode[] | null {
+  if (!targetId) {
+    return null
+  }
+
+  if (root.id === targetId) {
+    return [root]
+  }
+
+  if (!Array.isArray(root.children)) {
+    return null
+  }
+
+  for (const child of root.children) {
+    const childPath = findNodePath(child, targetId)
+    if (childPath) {
+      return [root, ...childPath]
+    }
+  }
+
+  return null
+}
+
+function replaceNodeById(
+  node: DesignNode,
+  targetId: string,
+  replacement: DesignNode
+): { nextNode: DesignNode; replaced: boolean } {
+  if (node.id === targetId) {
+    return { nextNode: replacement, replaced: true }
+  }
+
+  if (!Array.isArray(node.children) || node.children.length === 0) {
+    return { nextNode: node, replaced: false }
+  }
+
+  let replaced = false
+  const nextChildren = node.children.map((child) => {
+    const result = replaceNodeById(child, targetId, replacement)
+    if (result.replaced) {
+      replaced = true
+    }
+    return result.nextNode
+  })
+
+  if (!replaced) {
+    return { nextNode: node, replaced: false }
+  }
+
+  return {
+    nextNode: {
+      ...node,
+      children: nextChildren,
+    },
+    replaced: true,
+  }
+}
+
+function summarizeNode(node: DesignNode): string {
+  return JSON.stringify({
+    id: node.id,
+    name: node.name,
+    type: node.type,
+    className: node.className,
+    content: node.content,
+    iconName: node.iconName,
+    childCount: node.children?.length || 0,
+  })
+}
+
+function summarizeTopLevelViews(root: DesignNode): string {
+  if (!Array.isArray(root.children) || root.children.length === 0) {
+    return '[]'
+  }
+
+  return JSON.stringify(
+    root.children.map((child) => ({
+      id: child.id,
+      name: child.name,
+      type: child.type,
+      className: child.className,
+      childCount: child.children?.length || 0,
+    }))
+  )
+}
+
+function isLikelyAddViewRequest(userInstruction: string): boolean {
+  const text = userInstruction.toLowerCase()
+
+  const hasAddVerb =
+    /\b(agrega|agregar|anade|anadir|crear|crea|nueva|nuevo|add|create|new)\b/i.test(text)
+  const hasViewWord =
+    /\b(vista|view|pantalla|screen|pagina|page|ruta|route)\b/i.test(text)
+
+  return hasAddVerb && hasViewWord
+}
+
+function isLikelyMobileRequest(userInstruction: string): boolean {
+  return /\b(mobile|movil|celular|telefono|phone|iphone|android|ios|app|aplicacion)\b/i.test(
+    userInstruction
+  )
+}
+
+function buildFullCanvasPrompt(userInstruction: string): string {
+  const mobileRequest = isLikelyMobileRequest(userInstruction)
+
+  return [
+    'TASK_MODE: FULL_CANVAS',
+    'Return one full canvas JSON object.',
+    'If the request implies multiple views/pages, each view must be a direct child of the root container and arranged side by side.',
+    'Never place one full view nested inside another full view.',
+    ...(mobileRequest
+      ? [
+          'MOBILE_REQUEST: true',
+          'Design native mobile screens, not a tiny desktop webpage.',
+          'Use realistic app-screen structure and touch-friendly spacing.',
+        ]
+      : []),
+    `USER_REQUEST: ${userInstruction}`,
+  ].join('\n')
+}
+
 function buildTargetedEditPrompt(
   userInstruction: string,
   targetNode: DesignNode,
   currentDesign: DesignNode
 ): string {
-  const targetNodeJson = JSON.stringify(targetNode)
-  const designJson = JSON.stringify(currentDesign)
+  const path = targetNode.id ? findNodePath(currentDesign, targetNode.id) : null
+  const parent = path && path.length >= 2 ? path[path.length - 2] : null
+  const siblings = parent?.children?.map((child) => summarizeNode(child)) || []
 
   return [
-    'You are editing an EXISTING design JSON.',
-    'IMPORTANT:',
-    '- Keep the overall layout and structure intact unless explicitly requested.',
-    '- Focus edits on the selected element and closely related local context.',
-    '- Return ONLY one valid JSON object that represents the FULL updated design.',
-    '',
+    'TASK_MODE: EDIT_NODE',
+    'Return ONLY the updated selected node as one JSON object.',
+    'Do not return the full design.',
+    'Do not edit unrelated sections.',
     `SELECTED_NODE_ID: ${targetNode.id || 'unknown'}`,
-    `SELECTED_NODE_NAME: ${targetNode.name || 'unnamed'}`,
     `SELECTED_NODE_TYPE: ${targetNode.type}`,
-    `SELECTED_NODE_JSON: ${targetNodeJson}`,
-    '',
+    `SELECTED_NODE_JSON: ${JSON.stringify(targetNode)}`,
+    `PARENT_NODE_SUMMARY: ${parent ? summarizeNode(parent) : 'null'}`,
+    `SIBLING_SUMMARY: ${JSON.stringify(siblings)}`,
+    `CANVAS_STYLE_HINT: ${currentDesign.className || 'none'}`,
     `USER_CHANGE_REQUEST: ${userInstruction}`,
-    '',
-    `CURRENT_DESIGN_JSON: ${designJson}`,
   ].join('\n')
+}
+
+function buildAddViewPrompt(userInstruction: string, currentDesign: DesignNode): string {
+  const mobileRequest = isLikelyMobileRequest(userInstruction)
+
+  return [
+    'TASK_MODE: ADD_VIEW',
+    'Return ONLY one new top-level view container JSON node.',
+    'Do not return the full design and do not repeat existing views.',
+    'The view must be self-contained and suitable to append as a sibling screen in a multi-view canvas.',
+    ...(mobileRequest
+      ? [
+          'MOBILE_REQUEST: true',
+          'Return a full mobile app screen, not a small desktop section.',
+        ]
+      : []),
+    `EXISTING_TOP_LEVEL_VIEWS: ${summarizeTopLevelViews(currentDesign)}`,
+    `EXISTING_CANVAS_CLASSNAME: ${currentDesign.className || 'none'}`,
+    `USER_REQUEST: ${userInstruction}`,
+  ].join('\n')
+}
+
+function ensureViewNode(node: DesignNode): DesignNode {
+  if (node.type !== 'container') {
+    return {
+      id: node.id,
+      name: node.name || 'Generated View',
+      type: 'container',
+      className: 'w-full md:max-w-3xl shrink-0',
+      children: [node],
+    }
+  }
+
+  if (Array.isArray(node.children) && node.children.length === 1) {
+    const onlyChild = node.children[0]
+    const looksLikeWrapper = /\b(canvas|root|shell)\b/i.test(`${node.name || ''} ${node.id || ''}`)
+
+    if (looksLikeWrapper && onlyChild.type === 'container') {
+      return {
+        ...onlyChild,
+        className: mergeClassNames('w-full md:max-w-3xl shrink-0', onlyChild.className),
+      }
+    }
+  }
+
+  return {
+    ...node,
+    className: mergeClassNames('w-full md:max-w-3xl shrink-0', node.className),
+  }
+}
+
+function looksLikeMultiViewCanvas(root: DesignNode): boolean {
+  if (!Array.isArray(root.children) || root.children.length < 2) {
+    return false
+  }
+
+  if (root.children.some((child) => child.type !== 'container')) {
+    return false
+  }
+
+  const viewLikeCount = root.children.filter((child) =>
+    /\b(view|vista|screen|page|login|home|dashboard|profile|settings)\b/i.test(
+      `${child.name || ''} ${child.id || ''}`
+    )
+  ).length
+
+  return viewLikeCount >= Math.max(1, Math.floor(root.children.length / 2))
+}
+
+function ensureCanvasForViews(currentDesign: DesignNode): DesignNode {
+  const canvasClass =
+    'w-max min-w-full flex flex-row flex-wrap items-start content-start gap-8 p-2 bg-transparent border-none shadow-none rounded-none'
+
+  if (looksLikeMultiViewCanvas(currentDesign)) {
+    return {
+      ...currentDesign,
+      className: mergeClassNames(canvasClass, currentDesign.className),
+    }
+  }
+
+  const existingView = ensureViewNode(currentDesign)
+  const usedIds = collectNodeIds(existingView)
+  let canvasId = 'views-canvas'
+  let suffix = 2
+  while (usedIds.has(canvasId)) {
+    canvasId = `views-canvas-${suffix}`
+    suffix += 1
+  }
+
+  return {
+    id: canvasId,
+    name: 'Views Canvas',
+    type: 'container',
+    className: canvasClass,
+    children: [existingView],
+  }
+}
+
+function appendViewToDesign(currentDesign: DesignNode, newView: DesignNode): DesignNode {
+  const canvas = ensureCanvasForViews(currentDesign)
+  const usedIds = collectNodeIds(canvas)
+  const uniqueNewView = assignUniqueIds(ensureViewNode(newView), usedIds, 'new-view')
+
+  return {
+    ...canvas,
+    children: [...(canvas.children || []), uniqueNewView],
+  }
 }
 
 export function AIChatPanel({
@@ -55,7 +355,8 @@ export function AIChatPanel({
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'assistant',
-      content: 'Hola. Estoy listo para generar o corregir tu diseño. Selecciona un elemento y elige "Pedir a IA" para editarlo con contexto.',
+      content:
+        'Hola. Estoy listo para generar o corregir tu diseno. Selecciona un elemento y usa "Pedir a IA" para editar solo esa seccion.',
     },
   ])
   const [input, setInput] = useState('')
@@ -106,14 +407,13 @@ export function AIChatPanel({
       return
     }
 
-    const hasAiTarget = Boolean(aiEditTargetNode && currentDesign)
-    const visibleUserMessage = hasAiTarget
-      ? `[Elemento: ${aiEditTargetNode?.name || aiEditTargetNode?.id}] ${userMessage}`
-      : userMessage
+    const canTargetEdit = Boolean(aiEditTargetNode?.id && currentDesign)
+    const isAddViewFlow = Boolean(!canTargetEdit && currentDesign && isLikelyAddViewRequest(userMessage))
 
-    const promptForModel =
-      hasAiTarget && aiEditTargetNode && currentDesign
-        ? buildTargetedEditPrompt(userMessage, aiEditTargetNode, currentDesign)
+    const visibleUserMessage = canTargetEdit
+      ? `[Elemento: ${aiEditTargetNode?.name || aiEditTargetNode?.id}] ${userMessage}`
+      : isAddViewFlow
+        ? `[Agregar vista] ${userMessage}`
         : userMessage
 
     setInput('')
@@ -125,38 +425,95 @@ export function AIChatPanel({
       { role: 'assistant', content: '', reasoning: '', rawContent: '', isThinkingExpanded: true },
     ])
 
-    try {
-      const designJson = await generateDesignFromPrompt(
-        promptForModel,
-        (chunk) => {
-          setMessages((prev) => {
-            const next = [...prev]
-            const lastMsg = { ...next[next.length - 1] }
+    const pushStreamChunk = (chunk: { reasoning?: string; content?: string }) => {
+      setMessages((prev) => {
+        const next = [...prev]
+        const lastMsg = { ...next[next.length - 1] }
 
-            if (lastMsg && lastMsg.role === 'assistant') {
-              if (chunk.reasoning) {
-                lastMsg.reasoning = (lastMsg.reasoning || '') + chunk.reasoning
+        if (lastMsg && lastMsg.role === 'assistant') {
+          if (chunk.reasoning) {
+            lastMsg.reasoning = (lastMsg.reasoning || '') + chunk.reasoning
+            lastMsg.isThinkingExpanded = true
+          }
+          if (chunk.content) {
+            lastMsg.rawContent = (lastMsg.rawContent || '') + chunk.content
+
+            if (!lastMsg.reasoning && lastMsg.rawContent.includes('<think>')) {
+              const match = lastMsg.rawContent.match(/<think>([\s\S]*?)(?:<\/think>|$)/)
+              if (match) {
+                lastMsg.reasoning = match[1]
                 lastMsg.isThinkingExpanded = true
               }
-              if (chunk.content) {
-                lastMsg.rawContent = (lastMsg.rawContent || '') + chunk.content
-
-                if (!lastMsg.reasoning && lastMsg.rawContent.includes('<think>')) {
-                  const match = lastMsg.rawContent.match(/<think>([\s\S]*?)(?:<\/think>|$)/)
-                  if (match) {
-                    lastMsg.reasoning = match[1]
-                    lastMsg.isThinkingExpanded = true
-                  }
-                }
-              }
-
-              next[next.length - 1] = lastMsg
-              return next
             }
+          }
 
-            return prev
-          })
-        },
+          next[next.length - 1] = lastMsg
+          return next
+        }
+
+        return prev
+      })
+    }
+
+    try {
+      if (canTargetEdit && aiEditTargetNode?.id && currentDesign) {
+        const promptForModel = buildTargetedEditPrompt(userMessage, aiEditTargetNode, currentDesign)
+        const updatedNode = await generateNodeFromPrompt(promptForModel, {
+          expectedRootId: aiEditTargetNode.id,
+          onUpdate: pushStreamChunk,
+        })
+
+        const replacement = replaceNodeById(currentDesign, aiEditTargetNode.id, updatedNode)
+
+        if (!replacement.replaced) {
+          throw new Error('No se pudo encontrar el nodo objetivo para aplicar la edicion local.')
+        }
+
+        onDesignGenerated(replacement.nextNode)
+        onClearAIEditTarget()
+
+        setMessages((prev) => {
+          const next = [...prev]
+          const lastMsg = { ...next[next.length - 1] }
+          if (lastMsg && lastMsg.role === 'assistant') {
+            lastMsg.content =
+              'Listo. Actualice solo el elemento seleccionado sin reescribir todo el canvas.'
+            lastMsg.isThinkingExpanded = false
+          }
+          next[next.length - 1] = lastMsg
+          return next
+        })
+
+        return
+      }
+
+      if (isAddViewFlow && currentDesign) {
+        const promptForModel = buildAddViewPrompt(userMessage, currentDesign)
+        const newView = await generateNodeFromPrompt(promptForModel, {
+          onUpdate: pushStreamChunk,
+        })
+
+        const composedDesign = appendViewToDesign(currentDesign, newView)
+        onDesignGenerated(composedDesign)
+
+        setMessages((prev) => {
+          const next = [...prev]
+          const lastMsg = { ...next[next.length - 1] }
+          if (lastMsg && lastMsg.role === 'assistant') {
+            lastMsg.content =
+              'Listo. Agregue una nueva vista como hermana de las existentes, sin anidarla dentro de otra.'
+            lastMsg.isThinkingExpanded = false
+          }
+          next[next.length - 1] = lastMsg
+          return next
+        })
+
+        return
+      }
+
+      const designJson = await generateDesignFromPrompt(
+        buildFullCanvasPrompt(userMessage),
+        pushStreamChunk,
         (previewDesign) => {
           onDesignPreview?.(previewDesign)
         }
@@ -169,9 +526,7 @@ export function AIChatPanel({
         const next = [...prev]
         const lastMsg = { ...next[next.length - 1] }
         if (lastMsg && lastMsg.role === 'assistant') {
-          lastMsg.content = hasAiTarget
-            ? 'Listo. Actualicé el elemento seleccionado y refresqué el diseño.'
-            : `Generé un nuevo diseño basado en: "${userMessage}".`
+          lastMsg.content = `Genere un nuevo diseno basado en: "${userMessage}".`
           lastMsg.isThinkingExpanded = false
         }
         next[next.length - 1] = lastMsg
@@ -182,7 +537,7 @@ export function AIChatPanel({
         const next = [...prev]
         const lastMsg = { ...next[next.length - 1] }
         if (lastMsg && lastMsg.role === 'assistant') {
-          lastMsg.content = `Hubo un error al generar el diseño: ${
+          lastMsg.content = `Hubo un error al generar el diseno: ${
             error instanceof Error ? error.message : 'Unknown error'
           }`
           lastMsg.isThinkingExpanded = false
@@ -296,7 +651,7 @@ export function AIChatPanel({
             }}
             placeholder={
               aiEditTargetNode
-                ? 'Describe cómo quieres cambiar este elemento...'
+                ? 'Describe como quieres cambiar este elemento...'
                 : 'Describe what you want to design...'
             }
             className="w-full h-24 bg-brand-subtle/50 border border-brand-mid/30 rounded-xl p-3 pr-10 text-sm focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-all placeholder:text-brand-mid resize-none"

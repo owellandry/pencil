@@ -19,6 +19,130 @@ const NODE_TYPE_LABEL: Record<DesignNode['type'], string> = {
   image: 'Image',
   icon: 'Icon',
 };
+const NODE_TYPE_ALIASES: Record<string, DesignNode['type']> = {
+  container: 'container',
+  frame: 'container',
+  div: 'container',
+  section: 'container',
+  view: 'container',
+  layout: 'container',
+  group: 'container',
+  text: 'text',
+  heading: 'text',
+  paragraph: 'text',
+  label: 'text',
+  title: 'text',
+  button: 'button',
+  cta: 'button',
+  image: 'image',
+  img: 'image',
+  photo: 'image',
+  picture: 'image',
+  icon: 'icon',
+};
+const MOBILE_PROMPT_PATTERN =
+  /\b(mobile|movil|celular|telefono|phone|iphone|android|ios|app|aplicacion)\b/i;
+
+interface NormalizeDesignOptions {
+  preserveProvidedIds?: boolean;
+  wrapImageChildren?: boolean;
+  includeCanvasRootStyling?: boolean;
+  forcedRootId?: string;
+}
+
+interface StreamChunk {
+  reasoning?: string;
+  content?: string;
+}
+
+function extractTextFromUnknown(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => extractTextFromUnknown(item)).join('');
+  }
+
+  if (!value || typeof value !== 'object') {
+    return '';
+  }
+
+  const record = value as Record<string, unknown>;
+
+  if (typeof record.text === 'string') {
+    return record.text;
+  }
+
+  if (typeof record.content === 'string') {
+    return record.content;
+  }
+
+  if (Array.isArray(record.content)) {
+    return record.content.map((item) => extractTextFromUnknown(item)).join('');
+  }
+
+  if (typeof record.output_text === 'string') {
+    return record.output_text;
+  }
+
+  return '';
+}
+
+function extractChunkFromSsePayload(payload: unknown): StreamChunk {
+  if (!payload || typeof payload !== 'object') {
+    return {};
+  }
+
+  const record = payload as Record<string, unknown>;
+  const firstChoice =
+    Array.isArray(record.choices) && record.choices.length > 0
+      ? (record.choices[0] as Record<string, unknown>)
+      : null;
+  const delta =
+    firstChoice && firstChoice.delta && typeof firstChoice.delta === 'object'
+      ? (firstChoice.delta as Record<string, unknown>)
+      : null;
+
+  const reasoning = [
+    delta?.reasoning,
+    delta?.reasoning_content,
+    delta?.thinking,
+    firstChoice?.reasoning,
+    record.reasoning,
+  ]
+    .map((value) => extractTextFromUnknown(value))
+    .join('');
+
+  const content = [
+    delta?.content,
+    delta?.text,
+    firstChoice?.text,
+    firstChoice?.message,
+    record.content,
+  ]
+    .map((value) => extractTextFromUnknown(value))
+    .join('');
+
+  const chunk: StreamChunk = {};
+  if (reasoning) {
+    chunk.reasoning = reasoning;
+  }
+  if (content) {
+    chunk.content = content;
+  }
+
+  return chunk;
+}
+
+function extractDataPayloadFromSseLine(line: string): string | null {
+  const trimmedStart = line.trimStart();
+  if (!trimmedStart.startsWith('data:')) {
+    return null;
+  }
+
+  return trimmedStart.slice('data:'.length).trim();
+}
 
 function sanitizeModelResponse(content: string): string {
   return content.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -162,6 +286,127 @@ function isDesignNode(value: unknown): value is DesignNode {
   return true;
 }
 
+function mapNodeType(input: unknown): DesignNode['type'] | null {
+  if (typeof input !== 'string') {
+    return null;
+  }
+
+  const normalized = input.trim().toLowerCase();
+  return NODE_TYPE_ALIASES[normalized] ?? null;
+}
+
+function toRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  return value as Record<string, unknown>;
+}
+
+function toStringOrUndefined(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function coerceToDesignNode(value: unknown, depth = 0): DesignNode | null {
+  if (depth > 14) {
+    return null;
+  }
+
+  const record = toRecord(value);
+  if (!record) {
+    return null;
+  }
+
+  const directType =
+    mapNodeType(record.type) ??
+    mapNodeType(record.nodeType) ??
+    mapNodeType(record.kind) ??
+    mapNodeType(record.elementType) ??
+    mapNodeType(record.componentType);
+
+  if (!directType) {
+    const wrapperKeys = ['rootNode', 'root', 'node', 'design', 'canvas', 'page', 'data'];
+    for (const key of wrapperKeys) {
+      if (key in record) {
+        const unwrapped = coerceToDesignNode(record[key], depth + 1);
+        if (unwrapped) {
+          return unwrapped;
+        }
+      }
+    }
+  }
+
+  let inferredType = directType;
+  if (!inferredType) {
+    const hasStructuredChildren =
+      Array.isArray(record.children) ||
+      Array.isArray(record.sections) ||
+      Array.isArray(record.items) ||
+      Array.isArray(record.nodes);
+    if (hasStructuredChildren) {
+      inferredType = 'container';
+    } else {
+      return null;
+    }
+  }
+
+  let rawChildren: unknown[] = [];
+  if (Array.isArray(record.children)) {
+    rawChildren = record.children;
+  } else if (Array.isArray(record.sections)) {
+    rawChildren = record.sections.map((section) => {
+      const sectionRecord = toRecord(section);
+      if (sectionRecord?.rootNode) {
+        return sectionRecord.rootNode;
+      }
+      return section;
+    });
+  } else if (Array.isArray(record.items)) {
+    rawChildren = record.items;
+  } else if (Array.isArray(record.nodes)) {
+    rawChildren = record.nodes;
+  } else if (record.child) {
+    rawChildren = [record.child];
+  }
+
+  const children = rawChildren
+    .map((child) => coerceToDesignNode(child, depth + 1))
+    .filter((child): child is DesignNode => Boolean(child));
+
+  const contentCandidate =
+    toStringOrUndefined(record.content) ??
+    toStringOrUndefined(record.text) ??
+    toStringOrUndefined(record.label) ??
+    toStringOrUndefined(record.title);
+
+  const node: DesignNode = {
+    type: inferredType,
+    id: toStringOrUndefined(record.id),
+    name: toStringOrUndefined(record.name) ?? toStringOrUndefined(record.label),
+    className:
+      toStringOrUndefined(record.className) ??
+      toStringOrUndefined(record.class) ??
+      toStringOrUndefined(record.classname),
+    content: inferredType === 'text' || inferredType === 'button' ? contentCandidate : undefined,
+    src:
+      inferredType === 'image'
+        ? toStringOrUndefined(record.src) ?? toStringOrUndefined(record.url)
+        : undefined,
+    iconName:
+      inferredType === 'icon'
+        ? toStringOrUndefined(record.iconName) ?? toStringOrUndefined(record.icon)
+        : undefined,
+    children: children.length > 0 ? children : undefined,
+  };
+
+  return node;
+}
+
 function slugify(value: string): string {
   return value
     .toLowerCase()
@@ -225,6 +470,94 @@ function hasClassPattern(className: string | undefined, pattern: RegExp): boolea
   }
 
   return pattern.test(className);
+}
+
+function stripClassTokens(className: string | undefined, pattern: RegExp): string | undefined {
+  if (!className) {
+    return className;
+  }
+
+  return className
+    .replace(pattern, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isMobilePrompt(prompt: string): boolean {
+  return MOBILE_PROMPT_PATTERN.test(prompt);
+}
+
+function looksLikeMobileNode(node: DesignNode): boolean {
+  const signal = `${node.id || ''} ${node.name || ''} ${node.className || ''}`.toLowerCase();
+  return /\b(mobile|movil|phone|iphone|android|ios|app|screen)\b/.test(signal);
+}
+
+function isLikelyViewDeck(node: DesignNode): boolean {
+  if (node.type !== 'container' || !Array.isArray(node.children) || node.children.length < 2) {
+    return false;
+  }
+
+  const allContainers = node.children.every((child) => child.type === 'container');
+  if (!allContainers) {
+    return false;
+  }
+
+  const signal = `${node.id || ''} ${node.name || ''} ${node.className || ''}`.toLowerCase();
+  return (
+    /\b(view|views|vista|vistas|screen|screens|storyboard|deck|canvas)\b/.test(signal) ||
+    /\bflex-row|overflow-x-auto|snap-x\b/.test(node.className || '')
+  );
+}
+
+function mobileFrameClass(baseClassName?: string): string | undefined {
+  const cleaned = stripClassTokens(baseClassName, /\b(min-w-full|max-w-[^\s]+|w-screen)\b/g);
+  return mergeClassNames(
+    'w-full max-w-sm mx-auto min-h-screen bg-brand-light text-brand-dark rounded-3xl overflow-hidden border border-brand-mid/20 shadow-2xl',
+    cleaned
+  );
+}
+
+function forceMobileViewNode(node: DesignNode, index = 0): DesignNode {
+  if (node.type !== 'container') {
+    return {
+      id: node.id || `mobile-view-${index + 1}`,
+      name: node.name || `Mobile View ${index + 1}`,
+      type: 'container',
+      className: mobileFrameClass(),
+      children: [node],
+    };
+  }
+
+  return {
+    ...node,
+    name: node.name || `Mobile View ${index + 1}`,
+    className: mobileFrameClass(node.className),
+  };
+}
+
+function applyPromptLayoutHints(node: DesignNode, prompt: string): DesignNode {
+  if (!isMobilePrompt(prompt)) {
+    return node;
+  }
+
+  if (isLikelyViewDeck(node) && Array.isArray(node.children)) {
+    return {
+      ...node,
+      className: mergeClassNames(
+        'w-max min-w-full flex flex-row flex-wrap items-start content-start gap-8 p-6 bg-transparent border-none shadow-none rounded-none',
+        stripClassTokens(node.className, /\bmin-w-full\b/g)
+      ),
+      children: node.children.map((child, index) =>
+        child.type === 'container' ? forceMobileViewNode(child, index) : child
+      ),
+    };
+  }
+
+  if (looksLikeMobileNode(node) || node.type === 'container') {
+    return forceMobileViewNode(node, 0);
+  }
+
+  return node;
 }
 
 function isImageFrameContainer(node: DesignNode): boolean {
@@ -355,14 +688,18 @@ function normalizeImageSrc(node: DesignNode): string {
   return buildPlaceholdSrc(node);
 }
 
-function normalizeNodeClassName(node: DesignNode, path: string[]): string | undefined {
+function normalizeNodeClassName(
+  node: DesignNode,
+  path: string[],
+  includeCanvasRootStyling = true
+): string | undefined {
   const existing = node.className?.trim();
-  const isRoot = path.length === 0;
+  const isRoot = path.length === 0 && includeCanvasRootStyling;
   const hasChildren = Array.isArray(node.children) && node.children.length > 0;
 
   if (node.type === 'container') {
     const rootBaseClasses = isRoot
-      ? 'w-full max-w-6xl mx-auto bg-brand-light text-brand-dark rounded-2xl overflow-hidden border border-brand-mid/20 shadow-2xl'
+      ? 'w-full min-w-full bg-brand-light text-brand-dark rounded-2xl overflow-hidden border border-brand-mid/20 shadow-2xl'
       : undefined;
 
     const widthClass = !hasClassPattern(existing, /\bw-(?:full|screen|[0-9/]+)\b/) ? 'w-full' : undefined;
@@ -452,32 +789,54 @@ function ensureRootContainer(node: DesignNode): DesignNode {
 function normalizeDesignNode(
   node: DesignNode,
   path: string[] = [],
-  parentIsImageFrame = false
+  parentIsImageFrame = false,
+  options: NormalizeDesignOptions = {}
 ): DesignNode {
+  const normalizedOptions: Required<Omit<NormalizeDesignOptions, 'forcedRootId'>> &
+    Pick<NormalizeDesignOptions, 'forcedRootId'> = {
+    preserveProvidedIds: false,
+    wrapImageChildren: true,
+    includeCanvasRootStyling: true,
+    ...options,
+  };
+
   const siblingIndex = path.length === 0 ? 0 : Number(path[path.length - 1]) || 0;
   const nodeName = buildNodeName(node, siblingIndex);
-  const baseId = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : slugify(nodeName);
+  const existingId = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '';
+  const baseId = existingId || slugify(nodeName);
   const pathSuffix =
     path.length > 0 ? `-${path.map((segment) => Number(segment) + 1).join('-')}` : '';
   const fallbackId = `node${pathSuffix || '-1'}`;
 
   const normalizedChildren = Array.isArray(node.children)
     ? node.children.map((child, childIndex) => {
-        const preparedChild = parentIsImageFrame
+        const preparedChild = !normalizedOptions.wrapImageChildren || parentIsImageFrame
           ? child
           : maybeWrapImageNode(child, childIndex);
 
         return normalizeDesignNode(
           preparedChild,
           [...path, String(childIndex)],
-          isImageFrameContainer(preparedChild)
+          isImageFrameContainer(preparedChild),
+          normalizedOptions
         );
       })
     : undefined;
 
+  let normalizedId: string;
+  if (path.length === 0 && normalizedOptions.forcedRootId?.trim()) {
+    normalizedId = normalizedOptions.forcedRootId.trim();
+  } else if (normalizedOptions.preserveProvidedIds && existingId) {
+    normalizedId = existingId;
+  } else if (normalizedOptions.preserveProvidedIds) {
+    normalizedId = `${slugify(baseId) || fallbackId}${pathSuffix}`;
+  } else {
+    normalizedId = `${slugify(baseId) || fallbackId}${pathSuffix}`;
+  }
+
   const normalizedNode: DesignNode = {
     ...node,
-    id: `${slugify(baseId) || fallbackId}${pathSuffix}`,
+    id: normalizedId,
     name: nodeName,
     children: normalizedChildren,
   };
@@ -489,7 +848,11 @@ function normalizeDesignNode(
 
   return {
     ...normalizedNode,
-    className: normalizeNodeClassName(normalizedNode, path),
+    className: normalizeNodeClassName(
+      normalizedNode,
+      path,
+      normalizedOptions.includeCanvasRootStyling
+    ),
     src: normalizedSrc,
   };
 }
@@ -500,12 +863,16 @@ function parseDesignNodeUnsafe(content: string): DesignNode {
   const source = jsonFragment || sanitizedContent;
 
   const parsed = tryParseJsonCandidates(source);
+  const candidate = isDesignNode(parsed) ? parsed : coerceToDesignNode(parsed);
 
-  if (!isDesignNode(parsed)) {
-    throw new Error('The AI returned JSON, but it does not match the expected design schema.');
+  if (!candidate) {
+    const parsedKeys = toRecord(parsed) ? Object.keys(parsed as Record<string, unknown>).slice(0, 12) : [];
+    throw new Error(
+      `The AI returned JSON, but it does not match the expected design schema. Root keys: ${parsedKeys.join(', ') || 'n/a'}`
+    );
   }
 
-  const rootNode = ensureRootContainer(parsed);
+  const rootNode = ensureRootContainer(candidate);
   return normalizeDesignNode(rootNode);
 }
 
@@ -520,13 +887,46 @@ function parseDesignNode(content: string): DesignNode {
   }
 }
 
-function tryParsePreviewDesignNode(content: string): DesignNode | null {
+function parseSingleNodeUnsafe(content: string, expectedRootId?: string): DesignNode {
+  const sanitizedContent = sanitizeModelResponse(content);
+  const jsonFragment = extractFirstJsonObject(sanitizedContent);
+  const source = jsonFragment || sanitizedContent;
+
+  const parsed = tryParseJsonCandidates(source);
+  const candidate = isDesignNode(parsed) ? parsed : coerceToDesignNode(parsed);
+
+  if (!candidate) {
+    const parsedKeys = toRecord(parsed) ? Object.keys(parsed as Record<string, unknown>).slice(0, 12) : [];
+    throw new Error(
+      `The AI returned JSON, but it does not match the expected node schema. Root keys: ${parsedKeys.join(', ') || 'n/a'}`
+    );
+  }
+
+  return normalizeDesignNode(candidate, [], false, {
+    preserveProvidedIds: true,
+    wrapImageChildren: false,
+    includeCanvasRootStyling: false,
+    forcedRootId: expectedRootId,
+  });
+}
+
+function parseSingleNode(content: string, expectedRootId?: string): DesignNode {
+  try {
+    return parseSingleNodeUnsafe(content, expectedRootId);
+  } catch (error) {
+    console.warn('[Frontend] Failed to parse AI node JSON:', String(error));
+    throw new Error('The AI response was not valid node JSON. Please try again.');
+  }
+}
+
+function tryParsePreviewDesignNode(content: string, prompt?: string): DesignNode | null {
   if (content.trim().length < PREVIEW_MIN_CONTENT_LENGTH) {
     return null;
   }
 
   try {
-    return parseDesignNodeUnsafe(content);
+    const parsed = parseDesignNodeUnsafe(content);
+    return prompt ? applyPromptLayoutHints(parsed, prompt) : parsed;
   } catch {
     return null;
   }
@@ -593,7 +993,7 @@ function getFallbackDesign(message: string): DesignNode {
 
 export async function generateDesignFromPrompt(
   userPrompt: string,
-  onUpdate?: (chunk: { reasoning?: string; content?: string }) => void,
+  onUpdate?: (chunk: StreamChunk) => void,
   onPreviewDesign?: (design: DesignNode) => void
 ): Promise<DesignNode> {
   console.log('[Frontend] Starting design request for prompt:', userPrompt);
@@ -633,7 +1033,7 @@ export async function generateDesignFromPrompt(
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ prompt: userPrompt }),
+      body: JSON.stringify({ prompt: userPrompt, mode: 'full' }),
     });
 
     if (!response.ok) {
@@ -653,6 +1053,7 @@ export async function generateDesignFromPrompt(
     const decoder = new TextDecoder();
     let buffer = '';
     let fullContent = '';
+    const samplePayloads: string[] = [];
     let lastPreviewEmit = 0;
     let lastPreviewSignature = '';
 
@@ -670,52 +1071,70 @@ export async function generateDesignFromPrompt(
       buffer = lines.pop() || '';
       
       for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const dataStr = line.slice(6).trim();
-          if (dataStr === '[DONE]') continue;
-          if (!dataStr) continue;
-          
-          try {
-            const data = JSON.parse(dataStr);
-            const delta = data.choices?.[0]?.delta;
-            if (delta) {
-              const chunk: { reasoning?: string; content?: string } = {};
-              
-              if (delta.reasoning) {
-                chunk.reasoning = delta.reasoning;
-              }
-              if (delta.content) {
-                chunk.content = delta.content;
-                fullContent += delta.content;
+        const dataStr = extractDataPayloadFromSseLine(line);
+        if (!dataStr || dataStr === '[DONE]') {
+          continue;
+        }
 
-                if (onPreviewDesign) {
-                  const now = performance.now();
-                  const shouldTryPreview = now - lastPreviewEmit >= PREVIEW_EMIT_INTERVAL_MS;
+        if (samplePayloads.length < 5) {
+          samplePayloads.push(dataStr.slice(0, 260));
+        }
 
-                  if (shouldTryPreview) {
-                    const preview = tryParsePreviewDesignNode(fullContent);
+        try {
+          const payload = JSON.parse(dataStr);
+          const chunk = extractChunkFromSsePayload(payload);
 
-                    if (preview) {
-                      const signature = `${preview.id || 'root'}:${preview.children?.length || 0}:${fullContent.length}`;
-                      if (signature !== lastPreviewSignature) {
-                        onPreviewDesign(preview);
-                        lastPreviewSignature = signature;
-                      }
-                    }
+          if (chunk.content) {
+            fullContent += chunk.content;
 
-                    lastPreviewEmit = now;
+            if (onPreviewDesign) {
+              const now = performance.now();
+              const shouldTryPreview = now - lastPreviewEmit >= PREVIEW_EMIT_INTERVAL_MS;
+
+              if (shouldTryPreview) {
+                const preview = tryParsePreviewDesignNode(fullContent, userPrompt);
+
+                if (preview) {
+                  const signature = `${preview.id || 'root'}:${preview.children?.length || 0}:${fullContent.length}`;
+                  if (signature !== lastPreviewSignature) {
+                    onPreviewDesign(preview);
+                    lastPreviewSignature = signature;
                   }
                 }
-              }
-              
-              if (onUpdate && (chunk.reasoning || chunk.content)) {
-                onUpdate(chunk);
+
+                lastPreviewEmit = now;
               }
             }
-          } catch {
-             // Ignore incomplete JSON chunks
           }
+
+          if (onUpdate && (chunk.reasoning || chunk.content)) {
+            onUpdate(chunk);
+          }
+        } catch {
+          // Ignore incomplete JSON chunks
         }
+      }
+    }
+
+    const trailingPayload = extractDataPayloadFromSseLine(buffer);
+    if (trailingPayload && trailingPayload !== '[DONE]') {
+      if (samplePayloads.length < 5) {
+        samplePayloads.push(trailingPayload.slice(0, 260));
+      }
+
+      try {
+        const payload = JSON.parse(trailingPayload);
+        const chunk = extractChunkFromSsePayload(payload);
+
+        if (chunk.content) {
+          fullContent += chunk.content;
+        }
+
+        if (onUpdate && (chunk.reasoning || chunk.content)) {
+          onUpdate(chunk);
+        }
+      } catch {
+        // Ignore trailing non-JSON payload.
       }
     }
 
@@ -725,10 +1144,11 @@ export async function generateDesignFromPrompt(
     );
 
     if (!fullContent.trim()) {
+      console.error('[Frontend] Stream finished without content. Sample SSE payloads:', samplePayloads);
       throw new Error('The backend did not return any design content.');
     }
 
-    const parsedJson = parseDesignNode(fullContent);
+    const parsedJson = applyPromptLayoutHints(parseDesignNode(fullContent), userPrompt);
     console.log('[Frontend] Design JSON parsed successfully:', parsedJson);
     return parsedJson;
   } catch (error) {
@@ -754,6 +1174,158 @@ export async function generateDesignFromPrompt(
     }
 
     console.error('[Frontend] Request or parsing exception:', error);
+    throw error;
+  } finally {
+    clearFirstChunkTimeout();
+  }
+}
+
+export async function generateNodeFromPrompt(
+  userPrompt: string,
+  options?: {
+    expectedRootId?: string;
+    onUpdate?: (chunk: StreamChunk) => void;
+  }
+): Promise<DesignNode> {
+  console.log('[Frontend] Starting node request for prompt:', userPrompt);
+
+  const controller = new AbortController();
+  let didFirstChunkTimeout = false;
+  let firstChunkReceived = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearFirstChunkTimeout = () => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
+
+  const startFirstChunkTimeout = () => {
+    clearFirstChunkTimeout();
+    timeoutId = setTimeout(() => {
+      didFirstChunkTimeout = true;
+      console.warn(
+        `[Frontend] Node request timeout after ${FRONTEND_FIRST_CHUNK_TIMEOUT_MS / 1000}s while waiting for stream activity`
+      );
+      controller.abort();
+    }, FRONTEND_FIRST_CHUNK_TIMEOUT_MS);
+  };
+
+  startFirstChunkTimeout();
+
+  try {
+    const response = await fetch(BACKEND_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prompt: userPrompt, mode: 'full' }),
+    });
+
+    if (!response.ok) {
+      const responseText = await response.text();
+      const backendError = extractBackendError(responseText);
+      console.error(
+        `[Frontend] Backend returned an error in node mode: ${response.status} - ${backendError}`
+      );
+      throw new Error(backendError);
+    }
+
+    if (!response.body) {
+      throw new Error('The backend did not return any stream body.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullContent = '';
+    const samplePayloads: string[] = [];
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      if (!firstChunkReceived) {
+        firstChunkReceived = true;
+        clearFirstChunkTimeout();
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const dataStr = extractDataPayloadFromSseLine(line);
+        if (!dataStr || dataStr === '[DONE]') {
+          continue;
+        }
+
+        if (samplePayloads.length < 5) {
+          samplePayloads.push(dataStr.slice(0, 260));
+        }
+
+        try {
+          const payload = JSON.parse(dataStr);
+          const chunk = extractChunkFromSsePayload(payload);
+
+          if (chunk.content) {
+            fullContent += chunk.content;
+          }
+
+          if (options?.onUpdate && (chunk.reasoning || chunk.content)) {
+            options.onUpdate(chunk);
+          }
+        } catch {
+          // Ignore incomplete JSON chunks.
+        }
+      }
+    }
+
+    const trailingPayload = extractDataPayloadFromSseLine(buffer);
+    if (trailingPayload && trailingPayload !== '[DONE]') {
+      if (samplePayloads.length < 5) {
+        samplePayloads.push(trailingPayload.slice(0, 260));
+      }
+
+      try {
+        const payload = JSON.parse(trailingPayload);
+        const chunk = extractChunkFromSsePayload(payload);
+
+        if (chunk.content) {
+          fullContent += chunk.content;
+        }
+
+        if (options?.onUpdate && (chunk.reasoning || chunk.content)) {
+          options.onUpdate(chunk);
+        }
+      } catch {
+        // Ignore trailing non-JSON payload.
+      }
+    }
+
+    if (!fullContent.trim()) {
+      console.error('[Frontend] Node stream finished without content. Sample SSE payloads:', samplePayloads);
+      throw new Error('The backend did not return any node content.');
+    }
+
+    return parseSingleNode(fullContent, options?.expectedRootId);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      if (didFirstChunkTimeout) {
+        throw new Error(
+          'The AI server did not start streaming in time while generating the requested node.'
+        );
+      }
+
+      throw new Error('The node generation request was interrupted. Please try again.');
+    }
+
+    if (error instanceof TypeError) {
+      throw new Error("We couldn't reach the AI server. Please verify that the backend is running.");
+    }
+
     throw error;
   } finally {
     clearFirstChunkTimeout();
