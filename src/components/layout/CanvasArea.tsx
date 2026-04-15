@@ -32,6 +32,7 @@ type ViewportOffset = { x: number; y: number }
 
 interface PanSession {
   pointerId: number
+  element: HTMLDivElement
   originX: number
   originY: number
   startX: number
@@ -291,9 +292,24 @@ export function CanvasArea({
 
       if (event.ctrlKey || event.metaKey || Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
         const zoomDelta = event.deltaY < 0 ? 0.08 : -0.08
-        setViewportZoom((prev) => {
-          const next = Number((prev + zoomDelta).toFixed(2))
-          return Math.max(MIN_VIEWPORT_ZOOM, Math.min(MAX_VIEWPORT_ZOOM, next))
+        
+        setViewportZoom((prevZoom) => {
+          const nextZoom = Math.max(MIN_VIEWPORT_ZOOM, Math.min(MAX_VIEWPORT_ZOOM, prevZoom + zoomDelta))
+          if (nextZoom === prevZoom) return prevZoom
+
+          const rect = viewport.getBoundingClientRect()
+          const mouseX = event.clientX - rect.left - rect.width / 2
+          const mouseY = event.clientY - rect.top - rect.height / 2
+
+          setViewportOffset((prevOffset) => {
+            const scaleRatio = nextZoom / prevZoom
+            return {
+              x: mouseX - (mouseX - prevOffset.x) * scaleRatio,
+              y: mouseY - (mouseY - prevOffset.y) * scaleRatio,
+            }
+          })
+
+          return nextZoom
         })
         return
       }
@@ -338,9 +354,8 @@ export function CanvasArea({
       return
     }
 
-    const viewport = viewportRef.current
-    if (viewport?.hasPointerCapture(session.pointerId)) {
-      viewport.releasePointerCapture(session.pointerId)
+    if (session.element.hasPointerCapture(session.pointerId)) {
+      session.element.releasePointerCapture(session.pointerId)
     }
 
     panSessionRef.current = null
@@ -357,7 +372,8 @@ export function CanvasArea({
   const handleViewportPointerDown: React.PointerEventHandler<HTMLDivElement> = (event) => {
     const isMiddleButton = event.button === 1
     const isSpaceDrag = event.button === 0 && event.altKey
-    const isBackgroundDrag = event.button === 0 && event.target === event.currentTarget
+    const isBackgroundDrag =
+      event.button === 0 && (!currentDesign || event.target === event.currentTarget)
 
     if (!isMiddleButton && !isSpaceDrag && !isBackgroundDrag) {
       return
@@ -368,13 +384,14 @@ export function CanvasArea({
 
     panSessionRef.current = {
       pointerId: event.pointerId,
+      element: event.currentTarget,
       originX: viewportOffset.x,
       originY: viewportOffset.y,
       startX: event.clientX,
       startY: event.clientY,
     }
 
-    viewportRef.current?.setPointerCapture(event.pointerId)
+    event.currentTarget.setPointerCapture(event.pointerId)
     setIsPanning(true)
   }
 
@@ -398,14 +415,6 @@ export function CanvasArea({
   }
 
   const handleViewportPointerCancel: React.PointerEventHandler<HTMLDivElement> = (event) => {
-    stopPanSession(event.pointerId)
-  }
-
-  const handleViewportPointerLeave: React.PointerEventHandler<HTMLDivElement> = (event) => {
-    const session = panSessionRef.current
-    if (!session || session.pointerId !== event.pointerId) {
-      return
-    }
     stopPanSession(event.pointerId)
   }
 
@@ -624,19 +633,21 @@ export function CanvasArea({
           ) : (
             <div
               ref={viewportRef}
-              className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl ${
+              className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl touch-none select-none overscroll-none ${
                 isPanning ? 'cursor-grabbing' : 'cursor-grab'
               }`}
               onPointerDown={handleViewportPointerDown}
               onPointerMove={handleViewportPointerMove}
               onPointerUp={handleViewportPointerUp}
               onPointerCancel={handleViewportPointerCancel}
-              onPointerLeave={handleViewportPointerLeave}
               title="Mouse wheel zooms. Hold Alt or Shift + wheel to pan. Drag empty space, Alt + drag, or middle-click drag to move."
             >
               {activeFocusView && (
                 <div
-                  className="will-change-transform transition-transform duration-150"
+                  className={mergeClassNames(
+                    'will-change-transform',
+                    isPanning ? '' : 'transition-transform duration-150'
+                  )}
                   style={{
                     transform: `translate3d(${viewportOffset.x}px, ${viewportOffset.y}px, 0) scale(${viewportZoom})`,
                     transformOrigin: 'center center',
@@ -650,18 +661,20 @@ export function CanvasArea({
         ) : (
           <div
             ref={viewportRef}
-            className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl ${
+            className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl touch-none select-none overscroll-none ${
               isPanning ? 'cursor-grabbing' : 'cursor-grab'
             }`}
             onPointerDown={handleViewportPointerDown}
             onPointerMove={handleViewportPointerMove}
             onPointerUp={handleViewportPointerUp}
             onPointerCancel={handleViewportPointerCancel}
-            onPointerLeave={handleViewportPointerLeave}
             title="Mouse wheel zooms. Hold Alt or Shift + wheel to pan. Drag empty space, Alt + drag, or middle-click drag to move."
           >
             <div
-              className="will-change-transform transition-transform duration-150"
+              className={mergeClassNames(
+                'will-change-transform',
+                isPanning ? '' : 'transition-transform duration-150'
+              )}
               style={{
                 transform: `translate3d(${viewportOffset.x}px, ${viewportOffset.y}px, 0) scale(${viewportZoom})`,
                 transformOrigin: 'center center',
