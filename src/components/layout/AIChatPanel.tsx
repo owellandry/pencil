@@ -203,6 +203,9 @@ function buildFullCanvasPrompt(userInstruction: string): string {
     'Return one full canvas JSON object.',
     'If the request implies multiple views/pages, each view must be a direct child of the root container and arranged side by side.',
     'Never place one full view nested inside another full view.',
+    'QUALITY_TARGET: Product-ready UI, not wireframe.',
+    'Enforce strong hierarchy, clear spacing rhythm, and one obvious primary action per view.',
+    'Use realistic, useful microcopy and interaction states (hover/focus/active/disabled).',
     ...(mobileRequest
       ? [
           'MOBILE_REQUEST: true',
@@ -228,6 +231,9 @@ function buildTargetedEditPrompt(
     'Return ONLY the updated selected node as one JSON object.',
     'Do not return the full design.',
     'Do not edit unrelated sections.',
+    'QUALITY_TARGET: Keep visual consistency and improve UX clarity for this node.',
+    'Ensure spacing, typography, and color contrast fit the surrounding design.',
+    'If the node is interactive, include meaningful states (hover/focus/active/disabled).',
     `SELECTED_NODE_ID: ${targetNode.id || 'unknown'}`,
     `SELECTED_NODE_TYPE: ${targetNode.type}`,
     `SELECTED_NODE_JSON: ${JSON.stringify(targetNode)}`,
@@ -246,6 +252,9 @@ function buildAddViewPrompt(userInstruction: string, currentDesign: DesignNode):
     'Return ONLY one new top-level view container JSON node.',
     'Do not return the full design and do not repeat existing views.',
     'The view must be self-contained and suitable to append as a sibling screen in a multi-view canvas.',
+    'QUALITY_TARGET: Match existing style quality while introducing a clear purpose for the new view.',
+    'Use clear hierarchy, realistic content blocks, and one dominant primary action.',
+    'Avoid generic placeholder composition; produce a coherent, usable screen.',
     ...(mobileRequest
       ? [
           'MOBILE_REQUEST: true',

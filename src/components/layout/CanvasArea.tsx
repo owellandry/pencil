@@ -47,6 +47,13 @@ interface CanvasView {
   isMobile: boolean
 }
 
+interface SceneItem {
+  view: CanvasView
+  index: number
+  x: number
+  y: number
+}
+
 const BG_OPTIONS = [
   { label: 'None', value: '' },
   { label: 'Dark', value: 'bg-brand-dark' },
@@ -204,7 +211,7 @@ export function CanvasArea({
   const [viewportZoom, setViewportZoom] = useState(1)
   const [viewportOffset, setViewportOffset] = useState<ViewportOffset>({ x: 0, y: 0 })
   const [isPanning, setIsPanning] = useState(false)
-  const deckScrollRef = useRef<HTMLDivElement>(null)
+  const [isSpacePressed, setIsSpacePressed] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
   const viewRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const panSessionRef = useRef<PanSession | null>(null)
@@ -221,7 +228,44 @@ export function CanvasArea({
     }
     return views.findIndex((view) => view.key === activeFocusView.key)
   }, [views, activeFocusView])
-  const isDeckLayout = Boolean(currentDesign && presentationMode === 'deck' && isMultiView)
+  const sceneItems = useMemo<SceneItem[]>(() => {
+    if (!currentDesign || views.length === 0) {
+      return []
+    }
+
+    if (!isMultiView || presentationMode === 'focus') {
+      if (!activeFocusView) {
+        return []
+      }
+
+      return [
+        {
+          view: activeFocusView,
+          index: activeFocusIndex >= 0 ? activeFocusIndex : 0,
+          x: 0,
+          y: 0,
+        },
+      ]
+    }
+
+    const spacing = 140
+    const widths = views.map((view) => (view.isMobile ? 470 : 1220))
+    const totalWidth = widths.reduce((sum, width) => sum + width, 0) + spacing * Math.max(views.length - 1, 0)
+    const startX = -totalWidth / 2
+
+    let cursor = 0
+    return views.map((view, index) => {
+      const width = widths[index]
+      const item: SceneItem = {
+        view,
+        index,
+        x: startX + cursor + width / 2,
+        y: 0,
+      }
+      cursor += width + spacing
+      return item
+    })
+  }, [currentDesign, views, isMultiView, presentationMode, activeFocusView, activeFocusIndex])
 
   const nodeClassName = selectedNode?.className || ''
   const textToken = useMemo(
@@ -256,7 +300,7 @@ export function CanvasArea({
   useEffect(() => {
     setViewportZoom(1)
     setViewportOffset({ x: 0, y: 0 })
-  }, [activeViewKey, presentationMode, currentDesign?.id])
+  }, [currentDesign?.id])
 
   useEffect(() => {
     if (views.length === 0) {
@@ -274,7 +318,7 @@ export function CanvasArea({
 
   useEffect(() => {
     const viewport = viewportRef.current
-    if (!viewport || isDeckLayout) {
+    if (!viewport) {
       return
     }
 
@@ -282,17 +326,9 @@ export function CanvasArea({
       event.preventDefault()
       event.stopPropagation()
 
-      if (event.altKey || event.shiftKey) {
-        setViewportOffset((prev) => ({
-          x: prev.x - event.deltaX * 0.9,
-          y: prev.y - event.deltaY * 0.9,
-        }))
-        return
-      }
-
-      if (event.ctrlKey || event.metaKey || Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+      if (event.ctrlKey || event.metaKey) {
         const zoomDelta = event.deltaY < 0 ? 0.08 : -0.08
-        
+
         setViewportZoom((prevZoom) => {
           const nextZoom = Math.max(MIN_VIEWPORT_ZOOM, Math.min(MAX_VIEWPORT_ZOOM, prevZoom + zoomDelta))
           if (nextZoom === prevZoom) return prevZoom
@@ -314,6 +350,14 @@ export function CanvasArea({
         return
       }
 
+      if (event.shiftKey) {
+        setViewportOffset((prev) => ({
+          x: prev.x - event.deltaY * 0.9,
+          y: prev.y,
+        }))
+        return
+      }
+
       setViewportOffset((prev) => ({
         x: prev.x - event.deltaX * 0.9,
         y: prev.y - event.deltaY * 0.9,
@@ -325,7 +369,42 @@ export function CanvasArea({
     return () => {
       viewport.removeEventListener('wheel', onViewportWheel)
     }
-  }, [isDeckLayout, currentDesign?.id, activeViewKey])
+  }, [currentDesign?.id])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const isTypingTarget = Boolean(
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      )
+
+      if (event.code === 'Space' && !isTypingTarget) {
+        setIsSpacePressed(true)
+        event.preventDefault()
+      }
+    }
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') {
+        setIsSpacePressed(false)
+      }
+    }
+
+    const onWindowBlur = () => {
+      setIsSpacePressed(false)
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onWindowBlur)
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onWindowBlur)
+    }
+  }, [])
 
   const handleNodeSelect = (payload: { nodeId: string; x: number; y: number }) => {
     onSelectNode(payload.nodeId)
@@ -371,11 +450,12 @@ export function CanvasArea({
 
   const handleViewportPointerDown: React.PointerEventHandler<HTMLDivElement> = (event) => {
     const isMiddleButton = event.button === 1
-    const isSpaceDrag = event.button === 0 && event.altKey
+    const isSpaceDrag = event.button === 0 && isSpacePressed
+    const isAltDrag = event.button === 0 && event.altKey
     const isBackgroundDrag =
       event.button === 0 && (!currentDesign || event.target === event.currentTarget)
 
-    if (!isMiddleButton && !isSpaceDrag && !isBackgroundDrag) {
+    if (!isMiddleButton && !isSpaceDrag && !isAltDrag && !isBackgroundDrag) {
       return
     }
 
@@ -455,11 +535,6 @@ export function CanvasArea({
 
   const focusViewInDeck = (viewKey: string) => {
     setActiveViewKey(viewKey)
-
-    const target = viewRefs.current[viewKey]
-    if (target && presentationMode === 'deck') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
-    }
   }
 
   const updateSelectedNode = (updater: (node: DesignNode) => DesignNode) => {
@@ -542,6 +617,18 @@ export function CanvasArea({
     )
   }
 
+  const renderEmptyCanvasCard = () => (
+    <div className="w-[min(1100px,88vw)] min-h-[640px] rounded-3xl border-2 border-dashed border-brand-mid/30 bg-brand-light/80 shadow-xl flex flex-col items-center justify-center text-center px-8">
+      <div className="w-16 h-16 rounded-full bg-brand-subtle flex items-center justify-center mb-4">
+        <Sparkles className="w-8 h-8 text-brand-orange" />
+      </div>
+      <h2 className="font-serif text-2xl text-brand-dark font-medium mb-2">Empty Canvas</h2>
+      <p className="text-brand-mid text-sm max-w-md">
+        Describe your idea in the AI panel. The studio will keep one focused design, and if you create more views, it switches to interactive deck mode.
+      </p>
+    </div>
+  )
+
   return (
     <div
       className="flex-1 flex flex-col relative overflow-hidden"
@@ -554,8 +641,8 @@ export function CanvasArea({
         className="absolute inset-0 z-0 pointer-events-none opacity-[0.15]"
         style={{
           backgroundImage: 'radial-gradient(#141413 1px, transparent 1px)',
-          backgroundSize: `${24 * (isDeckLayout ? 1 : viewportZoom)}px ${24 * (isDeckLayout ? 1 : viewportZoom)}px`,
-          backgroundPosition: `${isDeckLayout ? 0 : viewportOffset.x}px ${isDeckLayout ? 0 : viewportOffset.y}px`,
+          backgroundSize: `${24 * viewportZoom}px ${24 * viewportZoom}px`,
+          backgroundPosition: `${viewportOffset.x}px ${viewportOffset.y}px`,
         }}
       />
 
@@ -623,75 +710,44 @@ export function CanvasArea({
       </div>
 
       <div className="relative z-10 flex-1 px-6 pb-6">
-        {currentDesign ? (
-          isDeckLayout ? (
-            <div ref={deckScrollRef} className="h-full overflow-x-auto overflow-y-hidden scrollbar-hide rounded-2xl">
-              <div className="flex min-w-full items-start gap-8 py-4 px-2">
-                {views.map((view, index) => renderViewCard(view, index, true))}
-              </div>
-            </div>
-          ) : (
-            <div
-              ref={viewportRef}
-              className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl touch-none select-none overscroll-none ${
-                isPanning ? 'cursor-grabbing' : 'cursor-grab'
-              }`}
-              onPointerDown={handleViewportPointerDown}
-              onPointerMove={handleViewportPointerMove}
-              onPointerUp={handleViewportPointerUp}
-              onPointerCancel={handleViewportPointerCancel}
-              title="Mouse wheel zooms. Hold Alt or Shift + wheel to pan. Drag empty space, Alt + drag, or middle-click drag to move."
-            >
-              {activeFocusView && (
-                <div
-                  className={mergeClassNames(
-                    'will-change-transform',
-                    isPanning ? '' : 'transition-transform duration-150'
-                  )}
-                  style={{
-                    transform: `translate3d(${viewportOffset.x}px, ${viewportOffset.y}px, 0) scale(${viewportZoom})`,
-                    transformOrigin: 'center center',
-                  }}
-                >
-                  {renderViewCard(activeFocusView, activeFocusIndex)}
-                </div>
-              )}
-            </div>
-          )
-        ) : (
+        <div
+          ref={viewportRef}
+          className={`relative h-full w-full overflow-hidden rounded-2xl touch-none select-none overscroll-none ${
+            isPanning || isSpacePressed ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+          onPointerDown={handleViewportPointerDown}
+          onPointerMove={handleViewportPointerMove}
+          onPointerUp={handleViewportPointerUp}
+          onPointerCancel={handleViewportPointerCancel}
+          title="Wheel pans the canvas. Ctrl/Cmd + wheel zooms. Space + drag or middle mouse drag to pan."
+        >
           <div
-            ref={viewportRef}
-            className={`h-full w-full flex items-center justify-center overflow-hidden rounded-2xl touch-none select-none overscroll-none ${
-              isPanning ? 'cursor-grabbing' : 'cursor-grab'
-            }`}
-            onPointerDown={handleViewportPointerDown}
-            onPointerMove={handleViewportPointerMove}
-            onPointerUp={handleViewportPointerUp}
-            onPointerCancel={handleViewportPointerCancel}
-            title="Mouse wheel zooms. Hold Alt or Shift + wheel to pan. Drag empty space, Alt + drag, or middle-click drag to move."
+            className={mergeClassNames(
+              'absolute left-1/2 top-1/2 will-change-transform',
+              isPanning ? '' : 'transition-transform duration-150'
+            )}
+            style={{
+              transform: `translate3d(${viewportOffset.x}px, ${viewportOffset.y}px, 0) scale(${viewportZoom})`,
+              transformOrigin: 'center center',
+            }}
           >
-            <div
-              className={mergeClassNames(
-                'will-change-transform',
-                isPanning ? '' : 'transition-transform duration-150'
-              )}
-              style={{
-                transform: `translate3d(${viewportOffset.x}px, ${viewportOffset.y}px, 0) scale(${viewportZoom})`,
-                transformOrigin: 'center center',
-              }}
-            >
-              <div className="w-[min(1100px,88vw)] min-h-[640px] rounded-3xl border-2 border-dashed border-brand-mid/30 bg-brand-light/80 shadow-xl flex flex-col items-center justify-center text-center px-8">
-                <div className="w-16 h-16 rounded-full bg-brand-subtle flex items-center justify-center mb-4">
-                  <Sparkles className="w-8 h-8 text-brand-orange" />
+            {currentDesign ? (
+              sceneItems.map((item) => (
+                <div
+                  key={item.view.key}
+                  className="absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2"
+                  style={{ transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
+                >
+                  {renderViewCard(item.view, item.index, true)}
                 </div>
-                <h2 className="font-serif text-2xl text-brand-dark font-medium mb-2">Empty Canvas</h2>
-                <p className="text-brand-mid text-sm max-w-md">
-                  Describe your idea in the AI panel. The studio will keep one focused design, and if you create more views, it switches to interactive deck mode.
-                </p>
+              ))
+            ) : (
+              <div className="absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2">
+                {renderEmptyCanvasCard()}
               </div>
-            </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {isMultiView && (

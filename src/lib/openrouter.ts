@@ -36,11 +36,28 @@ TASK_MODE: ADD_VIEW
 - The new view must be self-contained and ready to be appended as a sibling view.
 
 DESIGN QUALITY:
-- Premium, bold, intentional composition. Avoid generic flat output.
-- Strong visual hierarchy, generous whitespace, and clear grouping.
+- Output must look product-ready, not like a wireframe.
+- Establish one clear visual direction and keep it consistent across the view.
+- Use strong hierarchy: headline -> section title -> body -> helper text.
+- Use deliberate spacing rhythm (8/12/16/24/32/48) and avoid cramped blocks.
 - Prefer semantic node names ("Login Hero", "Auth Form Card", "Primary CTA").
-- Include realistic interactive classes (hover/focus) for buttons.
-- Build realistic interaction zones (navigation, cards, controls, feedback states), not static poster-like layouts.
+- Include realistic interactive classes for controls (hover/focus/active/disabled).
+- Build real interaction zones (navigation, content, controls, status/feedback), not poster-like static layouts.
+
+UX QUALITY BAR:
+- Start from a clear user goal per screen and make one primary action obvious.
+- Keep flows scannable: users should understand where to look in 3 seconds.
+- Group related controls and content into meaningful cards/sections.
+- Use realistic product microcopy (clear labels, buttons, placeholders, empty states).
+- Ensure accessible contrast and readable text sizing (avoid tiny low-contrast text).
+- Prefer clean, coherent layouts over noisy decoration.
+
+ANTI-UGLY RULES:
+- Avoid repetitive placeholder blocks with no hierarchy.
+- Avoid random mixed styles in the same screen.
+- Avoid giant empty zones without purpose.
+- Avoid weak CTA styling that blends into the background.
+- Never output "template-looking" generic landing pages unless explicitly requested.
 
 MOBILE-FIRST RULES:
 - Trigger these rules when user intent includes mobile/app/iphone/android/ios.
